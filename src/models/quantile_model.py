@@ -18,7 +18,15 @@ SPREAD_FLOOR_BPS: float = 1.01
 
 
 class QuantileSpreadModel:
-    """9-quantile LightGBM spread residual predictor over the causal peer/staleness anchor."""
+    """9-quantile LightGBM spread residual predictor over the causal peer/staleness anchor.
+
+    Concurrency note:
+        ``predict_single`` reuses mutable per-instance native C-API buffers
+        (``_single_row_buf_``, ``_out_len_``, ``_out_val_``) to achieve sub-millisecond
+        zero-allocation inference. A shared ``QuantileSpreadModel`` instance is **not**
+        thread-safe for concurrent ``predict_single`` calls without external synchronization
+        (e.g., per-thread model instances or a caller lock).
+    """
 
     def __init__(
         self,
@@ -268,7 +276,11 @@ class QuantileSpreadModel:
         return np.maximum(preds, self.spread_floor_bps)
 
     def predict_single(self, features: Mapping[str, float]) -> dict[float, float]:
-        """Fast single-bond spread quantile dictionary prediction using SingleRowFast."""
+        """Fast single-bond spread quantile dictionary prediction using SingleRowFast.
+
+        Not thread-safe on a shared instance without external locking because it mutates
+        internal native C-API input/output buffers in place.
+        """
         if not self.boosters_:
             raise RuntimeError("QuantileSpreadModel must be fitted before predict_single")
 
