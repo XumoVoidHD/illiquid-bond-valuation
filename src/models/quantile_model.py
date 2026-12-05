@@ -46,8 +46,8 @@ class QuantileSpreadModel:
         ordered_q = tuple(sorted(float(q) for q in quantiles))
         if not ordered_q or any(not (0.0 < q < 1.0) for q in ordered_q):
             raise ValueError(f"quantiles must be non-empty in (0, 1), got {quantiles!r}")
-        if spread_floor_bps <= 1.0:
-            raise ValueError(f"spread_floor_bps must be > 1.0, got {spread_floor_bps}")
+        if not math.isfinite(spread_floor_bps) or spread_floor_bps <= 1.0:
+            raise ValueError(f"spread_floor_bps must be finite and > 1.0, got {spread_floor_bps}")
 
         self.quantiles: tuple[float, ...] = ordered_q
         self.random_state = int(random_state)
