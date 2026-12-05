@@ -1,0 +1,12 @@
+.git/
+.gitignore
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+resources/
+dist/
+build/
+*.egg-info/
