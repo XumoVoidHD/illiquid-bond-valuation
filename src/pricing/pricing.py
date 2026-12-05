@@ -195,25 +195,50 @@ def _bond_schedule_params(
     )
 
 
+def _validate_yield_pct(yield_pct: float, is_zero: bool, coupon_freq: int) -> float:
+    """Validate that *yield_pct* is finite and lies inside the positive compounding domain."""
+    y_pct = float(yield_pct)
+    if not math.isfinite(y_pct):
+        raise ValueError(f"yield_pct must be finite, got {yield_pct!r}")
+    if is_zero:
+        base = 1.0 + y_pct / 100.0
+        if base <= 0.0:
+            raise ValueError(
+                f"yield_pct ({yield_pct}) must be > -100.0% so compounding base (1 + y) > 0"
+            )
+        return base
+    m = float(coupon_freq)
+    base = 1.0 + (y_pct / 100.0) / m
+    if base <= 0.0:
+        raise ValueError(
+            f"yield_pct ({yield_pct}) must be > {-100.0 * m:.1f}% for coupon_freq={coupon_freq}"
+        )
+    return base
+
+
 def _price_from_schedule(
     params: _BondScheduleParams,
     coupon_freq: int,
     yield_pct: float,
 ) -> tuple[float, float]:
-    """Compute (dirty_price, clean_price) per 100 face value from precomputed schedule."""
-    y = yield_pct / 100.0
-    if params.is_zero:
-        base = max(1.0 + y, 1e-6)
-        dp = 100.0 / (base ** params.tau)
-        return dp, max(dp, 0.01)
+    """Compute (dirty_price, clean_price) in % of par (per 100 face value) from schedule."""
+    base = _validate_yield_pct(yield_pct, params.is_zero, coupon_freq)
+    try:
+        if params.is_zero:
+            dp = 100.0 / (base ** params.tau)
+            if not math.isfinite(dp) or dp <= 0.0:
+                raise ValueError(f"yield_pct ({yield_pct}) produces non-positive or non-finite price {dp}")
+            return dp, dp
 
-    r = y / coupon_freq
-    base = max(1.0 + r, 1e-6)
-    dp = 0.0
-    for k in range(params.num_remaining):
-        dp += params.c / (base ** (k + params.w))
-    dp += 100.0 / (base ** (params.num_remaining - 1 + params.w))
-    return dp, max(dp - params.ai, 0.01)
+        dp = 0.0
+        for k in range(params.num_remaining):
+            dp += params.c / (base ** (k + params.w))
+        dp += 100.0 / (base ** (params.num_remaining - 1 + params.w))
+    except OverflowError as exc:
+        raise ValueError(f"yield_pct ({yield_pct}) overflows DCF discounting") from exc
+    if not math.isfinite(dp) or dp <= 0.0:
+        raise ValueError(f"yield_pct ({yield_pct}) produces non-positive or non-finite price {dp}")
+    return dp, dp - params.ai
 
 
 def _price_and_sensitivities_from_schedule(
@@ -222,39 +247,42 @@ def _price_and_sensitivities_from_schedule(
     yield_pct: float,
     face_value: float = 100.0,
 ) -> tuple[float, float, float, float, float, float, float]:
-    """Return (dirty_px, clean_px, ai, mac_dur, mod_dur, convexity, dv01) from schedule."""
-    if face_value <= 0:
-        raise ValueError(f"face_value must be positive, got {face_value}")
-    y = yield_pct / 100.0
+    """Return (dirty_px [% par], clean_px [% par], ai [% par], mac_dur, mod_dur, convexity, dv01 [per face_value])."""
+    if not math.isfinite(face_value) or face_value <= 0:
+        raise ValueError(f"face_value must be finite and positive, got {face_value}")
+    base = _validate_yield_pct(yield_pct, params.is_zero, coupon_freq)
     scale = face_value / 100.0
 
-    if params.is_zero:
-        base = max(1.0 + y, 1e-6)
-        dp = 100.0 / (base ** params.tau)
-        clean = max(dp, 0.01)
-        d_mac = params.tau
-        d_mod = d_mac / base
-        conv = params.tau * (params.tau + 1.0) / (base ** 2)
-        dv01_val = d_mod * dp * 1e-4 * scale
-        return dp, clean, 0.0, d_mac, d_mod, conv, dv01_val
+    try:
+        if params.is_zero:
+            dp = 100.0 / (base ** params.tau)
+            if not math.isfinite(dp) or dp <= 0.0:
+                raise ValueError(f"yield_pct ({yield_pct}) produces non-positive or non-finite price {dp}")
+            clean = dp
+            d_mac = params.tau
+            d_mod = d_mac / base
+            conv = params.tau * (params.tau + 1.0) / (base ** 2)
+            dv01_val = d_mod * dp * 1e-4 * scale
+            return dp, clean, 0.0, d_mac, d_mod, conv, dv01_val
 
-    m = float(coupon_freq)
-    r = y / m
-    base = max(1.0 + r, 1e-6)
+        m = float(coupon_freq)
+        dp = 0.0
+        weighted_t = 0.0
+        conv_sum = 0.0
+        last_idx = params.num_remaining - 1
+        for k in range(params.num_remaining):
+            p_k = k + params.w
+            cf_k = params.c + (100.0 if k == last_idx else 0.0)
+            pv_k = cf_k / (base ** p_k)
+            dp += pv_k
+            weighted_t += (p_k / m) * pv_k
+            conv_sum += pv_k * p_k * (p_k + 1.0)
+    except OverflowError as exc:
+        raise ValueError(f"yield_pct ({yield_pct}) overflows DCF discounting") from exc
 
-    dp = 0.0
-    weighted_t = 0.0
-    conv_sum = 0.0
-    last_idx = params.num_remaining - 1
-    for k in range(params.num_remaining):
-        p_k = k + params.w
-        cf_k = params.c + (100.0 if k == last_idx else 0.0)
-        pv_k = cf_k / (base ** p_k)
-        dp += pv_k
-        weighted_t += (p_k / m) * pv_k
-        conv_sum += pv_k * p_k * (p_k + 1.0)
-
-    clean = max(dp - params.ai, 0.01)
+    if not math.isfinite(dp) or dp <= 0.0:
+        raise ValueError(f"yield_pct ({yield_pct}) produces non-positive or non-finite price {dp}")
+    clean = dp - params.ai
     d_mac = weighted_t / dp
     d_mod = d_mac / base
     conv = conv_sum / (dp * (m ** 2) * (base ** 2))
@@ -339,9 +367,9 @@ def yield_from_clean_price(
     clean_price: float,
     tol: float = 1e-7,
 ) -> float:
-    """Solve yield-to-maturity (pct) from clean price per 100 face value using bisection."""
-    if clean_price <= 0:
-        raise ValueError(f"clean_price must be positive, got {clean_price}")
+    """Solve yield-to-maturity (pct) from clean price (% of par, per 100 face value) using bisection."""
+    if not math.isfinite(clean_price) or clean_price <= 0:
+        raise ValueError(f"clean_price must be finite and positive, got {clean_price}")
 
     low = -5.0
     high = 60.0
@@ -362,17 +390,17 @@ def yield_from_clean_price(
 
     f_low = residual(low)
     f_high = residual(high)
-    if f_low < 0:
+    if f_low <= 0.0:
         return low
-    if f_high > 0:
+    if f_high >= 0.0:
         return high
 
     for _ in range(80):
         mid = 0.5 * (low + high)
         f_mid = residual(mid)
-        if abs(f_mid) < tol or (high - low) < 1e-8:
+        if f_mid == 0.0 or (high - low) < tol:
             return mid
-        if f_mid > 0:
+        if f_mid > 0.0:
             low = mid
         else:
             high = mid
@@ -475,7 +503,11 @@ def dv01(
 
 @dataclass(frozen=True)
 class SpreadValuationResult:
-    """Deterministic DCF mapping of a spread quantile distribution into prices & sensitivities."""
+    """Deterministic DCF mapping of spread quantiles into % of par prices & face-scaled sensitivities.
+
+    Clean price, dirty price, and accrued interest are expressed in % of par (per 100 face value).
+    DV01 is scaled to ``bond.face_value`` (price change in currency units per +1 bp parallel shift).
+    """
 
     isin: str
     eval_date: date
