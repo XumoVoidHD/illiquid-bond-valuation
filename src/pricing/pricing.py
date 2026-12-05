@@ -234,11 +234,12 @@ def _price_from_schedule(
         for k in range(params.num_remaining):
             dp += params.c / (base ** (k + params.w))
         dp += 100.0 / (base ** (params.num_remaining - 1 + params.w))
-    except OverflowError as exc:
-        raise ValueError(f"yield_pct ({yield_pct}) overflows DCF discounting") from exc
-    if not math.isfinite(dp) or dp <= 0.0:
+        clean = dp - params.ai
+    except (OverflowError, ZeroDivisionError) as exc:
+        raise ValueError(f"yield_pct ({yield_pct}) overflows or underflows DCF discounting") from exc
+    if not math.isfinite(dp) or dp <= 0.0 or not math.isfinite(clean):
         raise ValueError(f"yield_pct ({yield_pct}) produces non-positive or non-finite price {dp}")
-    return dp, dp - params.ai
+    return dp, clean
 
 
 def _price_and_sensitivities_from_schedule(
@@ -263,6 +264,10 @@ def _price_and_sensitivities_from_schedule(
             d_mod = d_mac / base
             conv = params.tau * (params.tau + 1.0) / (base ** 2)
             dv01_val = d_mod * dp * 1e-4 * scale
+            if not all(math.isfinite(v) for v in (dp, clean, d_mac, d_mod, conv, dv01_val)):
+                raise ValueError(
+                    f"yield_pct ({yield_pct}) produces non-finite price or risk sensitivities"
+                )
             return dp, clean, 0.0, d_mac, d_mod, conv, dv01_val
 
         m = float(coupon_freq)
@@ -277,16 +282,21 @@ def _price_and_sensitivities_from_schedule(
             dp += pv_k
             weighted_t += (p_k / m) * pv_k
             conv_sum += pv_k * p_k * (p_k + 1.0)
-    except OverflowError as exc:
-        raise ValueError(f"yield_pct ({yield_pct}) overflows DCF discounting") from exc
 
-    if not math.isfinite(dp) or dp <= 0.0:
-        raise ValueError(f"yield_pct ({yield_pct}) produces non-positive or non-finite price {dp}")
-    clean = dp - params.ai
-    d_mac = weighted_t / dp
-    d_mod = d_mac / base
-    conv = conv_sum / (dp * (m ** 2) * (base ** 2))
-    dv01_val = d_mod * dp * 1e-4 * scale
+        if not math.isfinite(dp) or dp <= 0.0:
+            raise ValueError(f"yield_pct ({yield_pct}) produces non-positive or non-finite price {dp}")
+        clean = dp - params.ai
+        d_mac = weighted_t / dp
+        d_mod = d_mac / base
+        conv = conv_sum / (dp * (m ** 2) * (base ** 2))
+        dv01_val = d_mod * dp * 1e-4 * scale
+    except (OverflowError, ZeroDivisionError) as exc:
+        raise ValueError(f"yield_pct ({yield_pct}) overflows or underflows DCF discounting") from exc
+
+    if not all(math.isfinite(v) for v in (dp, clean, params.ai, d_mac, d_mod, conv, dv01_val)):
+        raise ValueError(
+            f"yield_pct ({yield_pct}) produces non-finite price or risk sensitivities"
+        )
     return dp, clean, params.ai, d_mac, d_mod, conv, dv01_val
 
 
