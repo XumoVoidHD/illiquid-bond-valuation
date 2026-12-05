@@ -7,7 +7,7 @@ from datetime import date
 from pathlib import Path
 from typing import Iterable
 
-from bond_pipeline.adapters.common import (
+from src.data.adapters.common import (
     build_header_map,
     find_matching_header,
     get_col,
@@ -15,8 +15,8 @@ from bond_pipeline.adapters.common import (
     parse_flexible_float,
     parse_tenor_years,
 )
-from bond_pipeline.pricing import interpolate_curve
-from bond_pipeline.schema import STANDARD_TENORS, YieldCurvePoint
+from src.pricing.pricing import interpolate_curve
+from src.data.schema import STANDARD_TENORS, YieldCurvePoint
 
 _DATE_ALIASES = ("date", "trade_date", "as_on_date", "curve_date", "valuation_date")
 _TENOR_ALIASES = ("tenor", "tenor_years", "tenor_yrs", "maturity", "maturity_years", "term")

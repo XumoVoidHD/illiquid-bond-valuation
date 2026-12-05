@@ -1,1 +1,1 @@
-"""Unit and integration tests for bond_pipeline."""
+"""Unit and integration tests for illiquid fixed-income valuation and data pipeline."""

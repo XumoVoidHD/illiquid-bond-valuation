@@ -6,26 +6,26 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from bond_pipeline.pipeline import (
+from src.data.pipeline import (
     ingest_real_datasets,
     load_dataset,
     main,
     run_simulation_pipeline,
 )
-from bond_pipeline.pricing import (
+from src.pricing.pricing import (
     accrued_interest,
     clean_price_from_yield,
     dirty_price,
     interpolate_curve,
 )
-from bond_pipeline.schema import (
+from src.data.schema import (
     BOND_MASTER_COLUMNS,
     BOND_TRADES_COLUMNS,
     GROUND_TRUTH_COLUMNS,
     VALID_SENIORITIES,
     YIELD_CURVE_COLUMNS,
 )
-from bond_pipeline.simulator import SimulationConfig, simulate_bond_market
+from src.data.simulator import SimulationConfig, simulate_bond_market
 
 SAMPLES_DIR = Path(__file__).resolve().parent.parent / "sample_inputs"
 

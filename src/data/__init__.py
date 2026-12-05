@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from bond_pipeline.schema import (
+from src.data.schema import (
     BOND_MASTER_COLUMNS,
     BOND_TRADES_COLUMNS,
     GROUND_TRUTH_COLUMNS,
@@ -21,7 +21,7 @@ from bond_pipeline.schema import (
     GroundTruthRecord,
     YieldCurvePoint,
 )
-from bond_pipeline.validation import (
+from src.data.validation import (
     DatasetSummary,
     ValidationError,
     compute_summary,
@@ -30,7 +30,7 @@ from bond_pipeline.validation import (
 )
 
 if TYPE_CHECKING:
-    from bond_pipeline.pipeline import (
+    from src.data.pipeline import (
         ingest_real_datasets,
         load_dataset,
         run_simulation_pipeline,
@@ -47,7 +47,7 @@ _PIPELINE_EXPORTS = {
 
 def __getattr__(name: str):
     if name in _PIPELINE_EXPORTS:
-        from bond_pipeline import pipeline
+        from src.data import pipeline
 
         return getattr(pipeline, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -4,9 +4,9 @@ from collections import defaultdict
 import statistics
 import unittest
 
-from bond_pipeline.schema import RATING_TO_TIER, STANDARD_TENORS, VALID_RATINGS, VALID_SECTORS
-from bond_pipeline.simulator import SimulationConfig, simulate_bond_market
-from bond_pipeline.validation import compute_summary, validate_dataset
+from src.data.schema import RATING_TO_TIER, STANDARD_TENORS, VALID_RATINGS, VALID_SECTORS
+from src.data.simulator import SimulationConfig, simulate_bond_market
+from src.data.validation import compute_summary, validate_dataset
 
 
 class SimulatorTests(unittest.TestCase):

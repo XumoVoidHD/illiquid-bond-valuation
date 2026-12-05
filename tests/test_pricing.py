@@ -3,7 +3,7 @@
 from datetime import date
 import unittest
 
-from bond_pipeline.pricing import (
+from src.pricing.pricing import (
     clean_price_from_yield,
     interpolate_curve,
     year_fraction,

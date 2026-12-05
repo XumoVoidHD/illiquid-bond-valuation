@@ -3,14 +3,14 @@
 from datetime import date
 import unittest
 
-from bond_pipeline.schema import (
+from src.data.schema import (
     BondDataset,
     BondMasterRecord,
     BondTradeRecord,
     GroundTruthRecord,
     YieldCurvePoint,
 )
-from bond_pipeline.validation import ValidationError, compute_summary, validate_dataset
+from src.data.validation import ValidationError, compute_summary, validate_dataset
 
 
 def _valid_dataset() -> BondDataset:

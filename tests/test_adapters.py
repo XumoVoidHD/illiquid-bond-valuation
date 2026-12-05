@@ -5,13 +5,13 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from bond_pipeline.adapters import (
+from src.data.adapters import (
     ingest_fbil_yield_curve,
     ingest_kaggle_corporate_bonds,
     ingest_nse_bse_trades,
 )
-from bond_pipeline.schema import STANDARD_TENORS, BondDataset
-from bond_pipeline.validation import validate_dataset
+from src.data.schema import STANDARD_TENORS, BondDataset
+from src.data.validation import validate_dataset
 
 SAMPLES_DIR = Path(__file__).resolve().parent.parent / "sample_inputs"
 

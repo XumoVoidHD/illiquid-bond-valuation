@@ -7,8 +7,8 @@ from datetime import date, timedelta
 import math
 import random
 
-from bond_pipeline.pricing import add_months, clean_price_from_yield, interpolate_curve
-from bond_pipeline.schema import (
+from src.pricing.pricing import add_months, clean_price_from_yield, interpolate_curve
+from src.data.schema import (
     RATING_TO_TIER,
     STANDARD_TENORS,
     VALID_DAY_COUNTS,

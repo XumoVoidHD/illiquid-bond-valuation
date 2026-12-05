@@ -7,7 +7,7 @@ from datetime import date
 import math
 from typing import Mapping, Sequence
 
-from bond_pipeline.schema import VALID_COUPON_FREQS, VALID_DAY_COUNTS
+from src.data.schema import VALID_COUPON_FREQS, VALID_DAY_COUNTS
 
 
 def is_leap_year(year: int) -> bool:

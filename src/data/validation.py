@@ -8,8 +8,8 @@ from datetime import date
 import math
 from typing import Sequence
 
-from bond_pipeline.pricing import interpolate_curve
-from bond_pipeline.schema import (
+from src.pricing.pricing import interpolate_curve
+from src.data.schema import (
     RATING_TO_TIER,
     VALID_COUPON_FREQS,
     VALID_DAY_COUNTS,

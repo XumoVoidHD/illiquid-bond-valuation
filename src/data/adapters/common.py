@@ -7,7 +7,7 @@ from datetime import date, datetime
 import re
 from typing import Iterable, Mapping, Optional, Sequence
 
-from bond_pipeline.schema import (
+from src.data.schema import (
     VALID_DAY_COUNTS,
     VALID_RATINGS,
     VALID_SECTORS,

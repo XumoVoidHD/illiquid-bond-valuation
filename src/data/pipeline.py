@@ -6,12 +6,12 @@ import argparse
 from pathlib import Path
 from typing import Iterable, Literal
 
-from bond_pipeline.adapters import (
+from src.data.adapters import (
     ingest_fbil_yield_curve,
     ingest_kaggle_corporate_bonds,
     ingest_nse_bse_trades,
 )
-from bond_pipeline.schema import (
+from src.data.schema import (
     BondDataset,
     read_bond_master_csv,
     read_bond_trades_csv,
@@ -22,8 +22,8 @@ from bond_pipeline.schema import (
     write_ground_truth_csv,
     write_yield_curve_csv,
 )
-from bond_pipeline.simulator import SimulationConfig, simulate_bond_market
-from bond_pipeline.validation import (
+from src.data.simulator import SimulationConfig, simulate_bond_market
+from src.data.validation import (
     DatasetSummary,
     compute_summary,
     format_summary_report,
@@ -130,7 +130,7 @@ def ingest_real_datasets(
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="bond-pipeline",
+        prog="python -m src.data.pipeline",
         description="Acquisition, simulation, normalization, and validation for illiquid Indian bonds.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
