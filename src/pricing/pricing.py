@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import calendar
+from dataclasses import dataclass
 from datetime import date
 import math
-from typing import Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
-from src.data.schema import VALID_COUPON_FREQS, VALID_DAY_COUNTS
+if TYPE_CHECKING:
+    from src.data.schema import BondMasterRecord
+
+VALID_DAY_COUNTS: tuple[str, ...] = ("ACT/ACT", "ACT/365", "30/360")
+VALID_COUPON_FREQS: tuple[int, ...] = (0, 1, 2)
 
 
 def is_leap_year(year: int) -> bool:
@@ -134,6 +139,129 @@ def _period_weight(
     return min(max(w, 0.0), 1.0)
 
 
+@dataclass(frozen=True, slots=True)
+class _BondScheduleParams:
+    """Cached coupon-schedule quantities for single-pass pricing across quantiles."""
+
+    is_zero: bool
+    tau: float
+    num_remaining: int
+    w: float
+    c: float
+    ai: float
+
+
+def _bond_schedule_params(
+    settle_date: date,
+    issue_date: date,
+    maturity_date: date,
+    coupon_pct: float,
+    coupon_freq: int,
+    day_count: str,
+) -> _BondScheduleParams:
+    """Validate bond schedule inputs and precompute period weights and accrued interest."""
+    if settle_date >= maturity_date:
+        raise ValueError(f"settle_date ({settle_date}) must be < maturity_date ({maturity_date})")
+    if coupon_freq not in VALID_COUPON_FREQS:
+        raise ValueError(f"Invalid coupon_freq {coupon_freq!r}")
+
+    if coupon_freq == 0 or coupon_pct == 0.0:
+        tau = max(year_fraction(settle_date, maturity_date, day_count), 1e-6)
+        return _BondScheduleParams(
+            is_zero=True,
+            tau=tau,
+            num_remaining=0,
+            w=0.0,
+            c=0.0,
+            ai=0.0,
+        )
+
+    prev_cpn, next_cpn, num_remaining = _coupon_bounds_and_count(
+        settle_date=settle_date,
+        issue_date=issue_date,
+        maturity_date=maturity_date,
+        coupon_freq=coupon_freq,
+    )
+    w = _period_weight(settle_date, prev_cpn, next_cpn, day_count)
+    c = coupon_pct / coupon_freq
+    ai = c * (1.0 - w)
+    return _BondScheduleParams(
+        is_zero=False,
+        tau=0.0,
+        num_remaining=num_remaining,
+        w=w,
+        c=c,
+        ai=ai,
+    )
+
+
+def _price_from_schedule(
+    params: _BondScheduleParams,
+    coupon_freq: int,
+    yield_pct: float,
+) -> tuple[float, float]:
+    """Compute (dirty_price, clean_price) per 100 face value from precomputed schedule."""
+    y = yield_pct / 100.0
+    if params.is_zero:
+        base = max(1.0 + y, 1e-6)
+        dp = 100.0 / (base ** params.tau)
+        return dp, max(dp, 0.01)
+
+    r = y / coupon_freq
+    base = max(1.0 + r, 1e-6)
+    dp = 0.0
+    for k in range(params.num_remaining):
+        dp += params.c / (base ** (k + params.w))
+    dp += 100.0 / (base ** (params.num_remaining - 1 + params.w))
+    return dp, max(dp - params.ai, 0.01)
+
+
+def _price_and_sensitivities_from_schedule(
+    params: _BondScheduleParams,
+    coupon_freq: int,
+    yield_pct: float,
+    face_value: float = 100.0,
+) -> tuple[float, float, float, float, float, float, float]:
+    """Return (dirty_px, clean_px, ai, mac_dur, mod_dur, convexity, dv01) from schedule."""
+    if face_value <= 0:
+        raise ValueError(f"face_value must be positive, got {face_value}")
+    y = yield_pct / 100.0
+    scale = face_value / 100.0
+
+    if params.is_zero:
+        base = max(1.0 + y, 1e-6)
+        dp = 100.0 / (base ** params.tau)
+        clean = max(dp, 0.01)
+        d_mac = params.tau
+        d_mod = d_mac / base
+        conv = params.tau * (params.tau + 1.0) / (base ** 2)
+        dv01_val = d_mod * dp * 1e-4 * scale
+        return dp, clean, 0.0, d_mac, d_mod, conv, dv01_val
+
+    m = float(coupon_freq)
+    r = y / m
+    base = max(1.0 + r, 1e-6)
+
+    dp = 0.0
+    weighted_t = 0.0
+    conv_sum = 0.0
+    last_idx = params.num_remaining - 1
+    for k in range(params.num_remaining):
+        p_k = k + params.w
+        cf_k = params.c + (100.0 if k == last_idx else 0.0)
+        pv_k = cf_k / (base ** p_k)
+        dp += pv_k
+        weighted_t += (p_k / m) * pv_k
+        conv_sum += pv_k * p_k * (p_k + 1.0)
+
+    clean = max(dp - params.ai, 0.01)
+    d_mac = weighted_t / dp
+    d_mod = d_mac / base
+    conv = conv_sum / (dp * (m ** 2) * (base ** 2))
+    dv01_val = d_mod * dp * 1e-4 * scale
+    return dp, clean, params.ai, d_mac, d_mod, conv, dv01_val
+
+
 def accrued_interest(
     settle_date: date,
     issue_date: date,
@@ -143,22 +271,15 @@ def accrued_interest(
     day_count: str,
 ) -> float:
     """Compute accrued interest per 100 face value."""
-    if settle_date >= maturity_date:
-        raise ValueError(f"settle_date ({settle_date}) must be < maturity_date ({maturity_date})")
-    if coupon_freq not in VALID_COUPON_FREQS:
-        raise ValueError(f"Invalid coupon_freq {coupon_freq!r}")
-    if coupon_freq == 0 or coupon_pct == 0.0:
-        return 0.0
-
-    prev_cpn, next_cpn, _ = _coupon_bounds_and_count(
+    params = _bond_schedule_params(
         settle_date=settle_date,
         issue_date=issue_date,
         maturity_date=maturity_date,
+        coupon_pct=coupon_pct,
         coupon_freq=coupon_freq,
+        day_count=day_count,
     )
-    w = _period_weight(settle_date, prev_cpn, next_cpn, day_count)
-    c = coupon_pct / coupon_freq
-    return c * (1.0 - w)
+    return params.ai
 
 
 def dirty_price(
@@ -171,34 +292,16 @@ def dirty_price(
     yield_pct: float,
 ) -> float:
     """Compute dirty (full) price per 100 face value from yield-to-maturity (pct)."""
-    if settle_date >= maturity_date:
-        raise ValueError(f"settle_date ({settle_date}) must be < maturity_date ({maturity_date})")
-    if coupon_freq not in VALID_COUPON_FREQS:
-        raise ValueError(f"Invalid coupon_freq {coupon_freq!r}")
-
-    y = yield_pct / 100.0
-    if coupon_freq == 0 or coupon_pct == 0.0:
-        t = max(year_fraction(settle_date, maturity_date, day_count), 1e-6)
-        base = max(1.0 + y, 1e-6)
-        return 100.0 / (base ** t)
-
-    prev_cpn, next_cpn, num_remaining = _coupon_bounds_and_count(
+    params = _bond_schedule_params(
         settle_date=settle_date,
         issue_date=issue_date,
         maturity_date=maturity_date,
+        coupon_pct=coupon_pct,
         coupon_freq=coupon_freq,
+        day_count=day_count,
     )
-    w = _period_weight(settle_date, prev_cpn, next_cpn, day_count)
-
-    c = coupon_pct / coupon_freq
-    r = y / coupon_freq
-    base = max(1.0 + r, 1e-6)
-
-    pv = 0.0
-    for k in range(num_remaining):
-        pv += c / (base ** (k + w))
-    pv += 100.0 / (base ** (num_remaining - 1 + w))
-    return pv
+    dp, _ = _price_from_schedule(params, coupon_freq, yield_pct)
+    return dp
 
 
 dirty_price_from_yield = dirty_price
@@ -214,16 +317,7 @@ def clean_price_from_yield(
     yield_pct: float,
 ) -> float:
     """Compute clean price per 100 face value from yield-to-maturity (pct)."""
-    dp = dirty_price(
-        settle_date=settle_date,
-        issue_date=issue_date,
-        maturity_date=maturity_date,
-        coupon_pct=coupon_pct,
-        coupon_freq=coupon_freq,
-        day_count=day_count,
-        yield_pct=yield_pct,
-    )
-    ai = accrued_interest(
+    params = _bond_schedule_params(
         settle_date=settle_date,
         issue_date=issue_date,
         maturity_date=maturity_date,
@@ -231,7 +325,8 @@ def clean_price_from_yield(
         coupon_freq=coupon_freq,
         day_count=day_count,
     )
-    return max(dp - ai, 0.01)
+    _, clean = _price_from_schedule(params, coupon_freq, yield_pct)
+    return clean
 
 
 def yield_from_clean_price(
@@ -282,3 +377,242 @@ def yield_from_clean_price(
         else:
             high = mid
     return 0.5 * (low + high)
+
+
+def macaulay_duration(
+    settle_date: date,
+    issue_date: date,
+    maturity_date: date,
+    coupon_pct: float,
+    coupon_freq: int,
+    day_count: str,
+    yield_pct: float,
+) -> float:
+    """Compute Macaulay duration in years."""
+    params = _bond_schedule_params(
+        settle_date=settle_date,
+        issue_date=issue_date,
+        maturity_date=maturity_date,
+        coupon_pct=coupon_pct,
+        coupon_freq=coupon_freq,
+        day_count=day_count,
+    )
+    _, _, _, d_mac, _, _, _ = _price_and_sensitivities_from_schedule(params, coupon_freq, yield_pct)
+    return d_mac
+
+
+def modified_duration(
+    settle_date: date,
+    issue_date: date,
+    maturity_date: date,
+    coupon_pct: float,
+    coupon_freq: int,
+    day_count: str,
+    yield_pct: float,
+) -> float:
+    """Compute Modified duration in years."""
+    params = _bond_schedule_params(
+        settle_date=settle_date,
+        issue_date=issue_date,
+        maturity_date=maturity_date,
+        coupon_pct=coupon_pct,
+        coupon_freq=coupon_freq,
+        day_count=day_count,
+    )
+    _, _, _, _, d_mod, _, _ = _price_and_sensitivities_from_schedule(params, coupon_freq, yield_pct)
+    return d_mod
+
+
+def convexity(
+    settle_date: date,
+    issue_date: date,
+    maturity_date: date,
+    coupon_pct: float,
+    coupon_freq: int,
+    day_count: str,
+    yield_pct: float,
+) -> float:
+    """Compute bond convexity in years^2."""
+    params = _bond_schedule_params(
+        settle_date=settle_date,
+        issue_date=issue_date,
+        maturity_date=maturity_date,
+        coupon_pct=coupon_pct,
+        coupon_freq=coupon_freq,
+        day_count=day_count,
+    )
+    _, _, _, _, _, conv, _ = _price_and_sensitivities_from_schedule(params, coupon_freq, yield_pct)
+    return conv
+
+
+def dv01(
+    settle_date: date,
+    issue_date: date,
+    maturity_date: date,
+    coupon_pct: float,
+    coupon_freq: int,
+    day_count: str,
+    yield_pct: float,
+    face_value: float = 100.0,
+) -> float:
+    """Compute analytical dollar value of 1 bp (DV01) per *face_value*."""
+    params = _bond_schedule_params(
+        settle_date=settle_date,
+        issue_date=issue_date,
+        maturity_date=maturity_date,
+        coupon_pct=coupon_pct,
+        coupon_freq=coupon_freq,
+        day_count=day_count,
+    )
+    _, _, _, _, _, _, dv01_val = _price_and_sensitivities_from_schedule(
+        params,
+        coupon_freq,
+        yield_pct,
+        face_value=face_value,
+    )
+    return dv01_val
+
+
+@dataclass(frozen=True)
+class SpreadValuationResult:
+    """Deterministic DCF mapping of a spread quantile distribution into prices & sensitivities."""
+
+    isin: str
+    eval_date: date
+    benchmark_yield_pct: float
+    accrued_interest: float
+    spread_quantiles_bps: dict[float, float]
+    yield_quantiles_pct: dict[float, float]
+    clean_price_quantiles: dict[float, float]
+    dirty_price_quantiles: dict[float, float]
+    clean_price_at_spread_quantile: dict[float, float]
+    dirty_price_at_spread_quantile: dict[float, float]
+    median_spread_bps: float
+    median_yield_pct: float
+    median_clean_price: float
+    median_dirty_price: float
+    macaulay_duration: float
+    modified_duration: float
+    convexity: float
+    dv01: float
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize valuation result into a JSON-compatible dictionary."""
+        return {
+            "isin": self.isin,
+            "eval_date": self.eval_date.isoformat(),
+            "benchmark_yield_pct": self.benchmark_yield_pct,
+            "accrued_interest": self.accrued_interest,
+            "spread_quantiles_bps": dict(self.spread_quantiles_bps),
+            "yield_quantiles_pct": dict(self.yield_quantiles_pct),
+            "clean_price_quantiles": dict(self.clean_price_quantiles),
+            "dirty_price_quantiles": dict(self.dirty_price_quantiles),
+            "clean_price_at_spread_quantile": dict(self.clean_price_at_spread_quantile),
+            "dirty_price_at_spread_quantile": dict(self.dirty_price_at_spread_quantile),
+            "median_spread_bps": self.median_spread_bps,
+            "median_yield_pct": self.median_yield_pct,
+            "median_clean_price": self.median_clean_price,
+            "median_dirty_price": self.median_dirty_price,
+            "macaulay_duration": self.macaulay_duration,
+            "modified_duration": self.modified_duration,
+            "convexity": self.convexity,
+            "dv01": self.dv01,
+        }
+
+
+def price_spread_distribution(
+    bond: BondMasterRecord,
+    eval_date: date,
+    benchmark_yield_pct: float,
+    spread_quantiles_bps: Mapping[float, float],
+) -> SpreadValuationResult:
+    """Map sorted credit spread quantiles (bps) into prices and median risk sensitivities."""
+    if not spread_quantiles_bps:
+        raise ValueError("spread_quantiles_bps must not be empty")
+    if not math.isfinite(benchmark_yield_pct):
+        raise ValueError(f"benchmark_yield_pct must be finite, got {benchmark_yield_pct}")
+
+    ordered_items = sorted((float(q), float(s)) for q, s in spread_quantiles_bps.items())
+    prev_s: float | None = None
+    spread_map: dict[float, float] = {}
+    for q, s in ordered_items:
+        if not (0.0 < q < 1.0) or not math.isfinite(q):
+            raise ValueError(f"Quantile key must lie in (0, 1), got {q!r}")
+        if not math.isfinite(s):
+            raise ValueError(f"Spread value for quantile {q} must be finite, got {s!r}")
+        if prev_s is not None:
+            if s < prev_s - 1e-12:
+                raise ValueError(
+                    f"Spread quantiles must be non-crossing: q={q} has {s} < previous {prev_s}"
+                )
+            if s < prev_s:
+                s = prev_s
+        spread_map[q] = s
+        prev_s = s
+
+    params = _bond_schedule_params(
+        settle_date=eval_date,
+        issue_date=bond.issue_date,
+        maturity_date=bond.maturity_date,
+        coupon_pct=bond.coupon_pct,
+        coupon_freq=bond.coupon_freq,
+        day_count=bond.day_count,
+    )
+
+    qs = list(spread_map.keys())
+    median_q = min(qs, key=lambda k: abs(k - 0.5))
+    if abs(median_q - 0.5) > 1e-9:
+        median_q = qs[len(qs) // 2]
+
+    yield_map: dict[float, float] = {}
+    clean_at_spread_q: dict[float, float] = {}
+    dirty_at_spread_q: dict[float, float] = {}
+    clean_inv_pairs: list[tuple[float, float]] = []
+    dirty_inv_pairs: list[tuple[float, float]] = []
+
+    median_sens: tuple[float, float, float, float, float, float, float] | None = None
+    for q, spread_bps in spread_map.items():
+        ytm_pct = benchmark_yield_pct + spread_bps / 100.0
+        yield_map[q] = ytm_pct
+        if q == median_q:
+            median_sens = _price_and_sensitivities_from_schedule(
+                params,
+                bond.coupon_freq,
+                ytm_pct,
+                face_value=bond.face_value,
+            )
+            dp, clean_px = median_sens[0], median_sens[1]
+        else:
+            dp, clean_px = _price_from_schedule(params, bond.coupon_freq, ytm_pct)
+        dirty_at_spread_q[q] = dp
+        clean_at_spread_q[q] = clean_px
+        inv_q = round(1.0 - q, 6)
+        dirty_inv_pairs.append((inv_q, dp))
+        clean_inv_pairs.append((inv_q, clean_px))
+
+    assert median_sens is not None
+    med_dp, med_clean, ai, d_mac, d_mod, conv, dv01_val = median_sens
+
+    dirty_inv_pairs.sort(key=lambda item: item[0])
+    clean_inv_pairs.sort(key=lambda item: item[0])
+
+    return SpreadValuationResult(
+        isin=bond.isin,
+        eval_date=eval_date,
+        benchmark_yield_pct=float(benchmark_yield_pct),
+        accrued_interest=ai,
+        spread_quantiles_bps=spread_map,
+        yield_quantiles_pct=yield_map,
+        clean_price_quantiles=dict(clean_inv_pairs),
+        dirty_price_quantiles=dict(dirty_inv_pairs),
+        clean_price_at_spread_quantile=clean_at_spread_q,
+        dirty_price_at_spread_quantile=dirty_at_spread_q,
+        median_spread_bps=spread_map[median_q],
+        median_yield_pct=yield_map[median_q],
+        median_clean_price=med_clean,
+        median_dirty_price=med_dp,
+        macaulay_duration=d_mac,
+        modified_duration=d_mod,
+        convexity=conv,
+        dv01=dv01_val,
+    )
