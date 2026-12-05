@@ -16,7 +16,7 @@ from src.data.schema import (
     BondMasterRecord,
     YieldCurvePoint,
 )
-from src.features.peers import FeatureEngine
+from src.features.peers import FeatureEngine, normalize_observed_trades
 from src.models.calibration import StandardCQR, WeightedCQR
 from src.models.quantile_model import QUANTILES, QuantileSpreadModel
 from src.pricing.pricing import add_months, price_spread_distribution
@@ -287,18 +287,28 @@ def run_walk_forward_benchmark(
     e2e_start = time.perf_counter()
 
     init_t0 = time.perf_counter()
-    engine = FeatureEngine(dataset)
+    normalized_trades = sorted(
+        normalize_observed_trades(dataset.bond_trades, dataset.bond_master),
+        key=lambda t: (t.trade_date, t.isin),
+    )
+    normalized_dataset = BondDataset(
+        yield_curve=dataset.yield_curve,
+        bond_master=dataset.bond_master,
+        bond_trades=normalized_trades,
+        ground_truth_unobserved=dataset.ground_truth_unobserved,
+    )
+    engine = FeatureEngine(normalized_dataset)
     feature_init_seconds = time.perf_counter() - init_t0
 
-    split = compute_temporal_split_dates(dataset.yield_curve)
+    split = compute_temporal_split_dates(normalized_dataset.yield_curve)
 
-    train_trades = [t for t in dataset.bond_trades if t.trade_date < split.train_end]
+    train_trades = [t for t in normalized_trades if t.trade_date < split.train_end]
     calib_trades = [
-        t for t in dataset.bond_trades if split.train_end <= t.trade_date < split.calib_end
+        t for t in normalized_trades if split.train_end <= t.trade_date < split.calib_end
     ]
-    obs_test_trades = [t for t in dataset.bond_trades if t.trade_date >= split.calib_end]
+    obs_test_trades = [t for t in normalized_trades if t.trade_date >= split.calib_end]
     unobs_test_records = [
-        r for r in dataset.ground_truth_unobserved if r.eval_date >= split.calib_end
+        r for r in normalized_dataset.ground_truth_unobserved if r.eval_date >= split.calib_end
     ]
 
     if not train_trades:

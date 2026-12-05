@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 import math
 from typing import Iterable, Mapping, Sequence
@@ -24,6 +24,7 @@ from src.data.schema import (
 from src.pricing.pricing import (
     _bond_schedule_params,
     _price_and_sensitivities_from_schedule,
+    clean_price_from_yield,
     interpolate_curve,
     yield_from_clean_price,
 )
@@ -136,6 +137,70 @@ def compute_peer_sparsity(fallback_level: int, peer_count: int) -> float:
     return min(1.0, max(0.0, 0.5 * level_term + 0.5 * count_term))
 
 
+def normalize_trade_record(trade: BondTradeRecord, bond: BondMasterRecord) -> BondTradeRecord:
+    """Derive missing clean_price or yield_pct from bond terms; reject trades missing both."""
+    has_price = trade.clean_price is not None
+    has_yield = trade.yield_pct is not None
+    if not has_price and not has_yield:
+        raise ValueError(
+            f"Observed trade ({trade.trade_date}, {trade.isin}) is missing both "
+            "clean_price and yield_pct; at least one must be provided"
+        )
+    if has_price and not math.isfinite(float(trade.clean_price)):  # type: ignore[arg-type]
+        raise ValueError(
+            f"Observed trade ({trade.trade_date}, {trade.isin}) has non-finite clean_price={trade.clean_price!r}"
+        )
+    if has_yield and not math.isfinite(float(trade.yield_pct)):  # type: ignore[arg-type]
+        raise ValueError(
+            f"Observed trade ({trade.trade_date}, {trade.isin}) has non-finite yield_pct={trade.yield_pct!r}"
+        )
+
+    if has_price and has_yield:
+        return trade
+
+    if not has_yield:
+        ytm_pct = yield_from_clean_price(
+            settle_date=trade.trade_date,
+            issue_date=bond.issue_date,
+            maturity_date=bond.maturity_date,
+            coupon_pct=bond.coupon_pct,
+            coupon_freq=bond.coupon_freq,
+            day_count=bond.day_count,
+            clean_price=float(trade.clean_price),  # type: ignore[arg-type]
+        )
+        return replace(trade, yield_pct=ytm_pct)
+
+    clean_px = clean_price_from_yield(
+        settle_date=trade.trade_date,
+        issue_date=bond.issue_date,
+        maturity_date=bond.maturity_date,
+        coupon_pct=bond.coupon_pct,
+        coupon_freq=bond.coupon_freq,
+        day_count=bond.day_count,
+        yield_pct=float(trade.yield_pct),  # type: ignore[arg-type]
+    )
+    return replace(trade, clean_price=clean_px)
+
+
+def normalize_observed_trades(
+    trades: Iterable[BondTradeRecord],
+    bond_master: Iterable[BondMasterRecord] | Mapping[str, BondMasterRecord],
+) -> list[BondTradeRecord]:
+    """Normalize a sequence of observed trades once prior to feature building and temporal splitting."""
+    bond_by_isin = (
+        bond_master
+        if isinstance(bond_master, Mapping)
+        else {bond.isin: bond for bond in bond_master}
+    )
+    normalized: list[BondTradeRecord] = []
+    for trade in trades:
+        bond = bond_by_isin.get(trade.isin)
+        if bond is None:
+            raise KeyError(f"Unknown ISIN {trade.isin!r} in bond_master")
+        normalized.append(normalize_trade_record(trade, bond))
+    return normalized
+
+
 @dataclass(frozen=True, slots=True)
 class _TradeIndex:
     """Compact chronologically sorted NumPy arrays for O(log N) causal slicing."""
@@ -162,7 +227,7 @@ def _empty_trade_index() -> _TradeIndex:
 def _build_trade_index(rows: list[tuple[int, float, float, float, int, int]]) -> _TradeIndex:
     if not rows:
         return _empty_trade_index()
-    rows.sort(key=lambda item: item[0])
+    rows.sort(key=lambda item: (item[0], item[4]))
     return _TradeIndex(
         ordinals=np.array([r[0] for r in rows], dtype=np.int64),
         spreads=np.array([r[1] for r in rows], dtype=np.float64),
@@ -947,16 +1012,17 @@ class FeatureEngine:
             bond = self.bond_by_isin.get(trade.isin)
             if bond is None:
                 raise KeyError(f"Unknown ISIN {trade.isin!r} in bond_master")
-            if trade.yield_pct is None or trade.clean_price is None:
-                continue
-            curve = self._get_curve_by_ord(trade.trade_date.toordinal())
-            rem_years = max(0.05, (bond.maturity_date - trade.trade_date).days / 365.25)
+            norm_trade = normalize_trade_record(trade, bond)
+            curve = self._get_curve_by_ord(norm_trade.trade_date.toordinal())
+            rem_years = max(0.05, (bond.maturity_date - norm_trade.trade_date).days / 365.25)
             bench_y = interpolate_curve(curve, rem_years)
-            spread_bps = (float(trade.yield_pct) - bench_y) * 100.0
-            requests.append((trade.trade_date, bond))
+            ytm_pct = float(norm_trade.yield_pct)  # type: ignore[arg-type]
+            clean_px = float(norm_trade.clean_price)  # type: ignore[arg-type]
+            spread_bps = (ytm_pct - bench_y) * 100.0
+            requests.append((norm_trade.trade_date, bond))
             spreads.append(spread_bps)
-            yields.append(float(trade.yield_pct))
-            prices.append(float(trade.clean_price))
+            yields.append(ytm_pct)
+            prices.append(clean_px)
 
         X = self.build_features_batch(requests)
         return (

@@ -14,6 +14,8 @@ from src.features.peers import (
     TIER_TO_ORDINAL,
     FeatureEngine,
     compute_peer_sparsity,
+    normalize_observed_trades,
+    normalize_trade_record,
     ou_staleness_transform,
     tenor_bucket,
 )
@@ -32,6 +34,8 @@ __all__ = [
     "SECTOR_TO_CODE",
     "TIER_TO_ORDINAL",
     "compute_peer_sparsity",
+    "normalize_observed_trades",
+    "normalize_trade_record",
     "ou_staleness_transform",
     "tenor_bucket",
 ]
