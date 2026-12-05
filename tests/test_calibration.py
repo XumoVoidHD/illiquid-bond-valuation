@@ -14,7 +14,7 @@ from src.models.calibration import (
     enforce_interval_nesting,
     weighted_conformal_quantile,
 )
-from src.models.quantile_model import QUANTILES, SPREAD_FLOOR_BPS
+from src.models.quantile_model import QUANTILES, SPREAD_FLOOR_BPS, QuantileSpreadModel
 
 
 def _base_q(n: int, center: float = 100.0, half_width_scale: float = 1.0) -> np.ndarray:
@@ -173,3 +173,103 @@ def test_conditional_guardrail_monotonicity_and_counterexample_when_raw_changes(
     width_fresh_90 = float(out_fresh[0, 7] - out_fresh[0, 1])
     width_stale_90 = float(out_stale[0, 7] - out_stale[0, 1])
     assert width_fresh_90 > width_stale_90
+
+
+def test_calibration_hyperparameter_and_empty_update_shape_validation() -> None:
+    """Issue #6 regression: reject non-finite/invalid floor & guardrail scales and malformed empty updates."""
+    for bad_floor in (1.0, 0.5, -2.0, float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError):
+            StandardCQR(spread_floor_bps=bad_floor)
+        with pytest.raises(ValueError):
+            WeightedCQR(spread_floor_bps=bad_floor)
+        with pytest.raises(ValueError):
+            QuantileSpreadModel(spread_floor_bps=bad_floor)
+        with pytest.raises(ValueError):
+            enforce_interval_nesting(_base_q(2), spread_floor_bps=bad_floor)
+
+    for bad_scale in (-0.01, -5.0, float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError):
+            StandardCQR(ou_scale_bps=bad_scale)
+        with pytest.raises(ValueError):
+            StandardCQR(sparsity_scale_bps=bad_scale)
+        with pytest.raises(ValueError):
+            WeightedCQR(ou_scale_bps=bad_scale)
+        with pytest.raises(ValueError):
+            compute_guardrail_half_widths(0.5, 0.5, 0.90, ou_scale_bps=bad_scale)
+        with pytest.raises(ValueError):
+            compute_guardrail_half_widths(0.5, 0.5, 0.90, sparsity_scale_bps=bad_scale)
+
+    q20 = _base_q(20)
+    y20 = np.full(20, 100.0)
+    w = WeightedCQR(use_guardrail=True).fit(y20, q20, np.arange(20))
+
+    # Malformed empty arrays must still raise ValueError rather than silently returning self
+    with pytest.raises(ValueError):
+        w.update(np.array([]), np.empty((0, 5)), np.array([], dtype=int))
+    with pytest.raises(ValueError):
+        w.update(np.array([]), np.array([]), np.array([], dtype=int))
+    with pytest.raises(ValueError):
+        w.update(np.empty((0, 2)), np.empty((0, 9)), np.array([], dtype=int))
+    with pytest.raises(ValueError):
+        w.update(np.array([]), np.empty((0, 9)), np.array([], dtype=int), ou_staleness_new=np.empty((0, 2)))
+    with pytest.raises(ValueError):
+        w.update(np.array([]), np.empty((0, 9)), np.array([], dtype=int), peer_sparsity_new=np.array([0.5]))
+
+    # Valid empty update with exact 1D/2D shapes is a clean no-op
+    before = dict(w.adjustments_)
+    assert w.update(np.array([]), np.empty((0, 9)), np.array([], dtype=int), np.array([]), np.array([])) is w
+    assert w.adjustments_ == before
+
+
+def test_small_sample_all_confidence_boundaries_and_row_order_invariance() -> None:
+    """Verify exact minimal n across 50/80/90/95% levels and row-order invariance under ties/updates."""
+    # Exact boundary for every standard level: ceil((1 - alpha) * (n + 1)) <= n
+    for level, min_n in ((0.50, 1), (0.80, 4), (0.90, 9), (0.95, 19)):
+        alpha = round(1.0 - level, 10)
+        if min_n > 1:
+            with pytest.raises(ValueError, match="Insufficient calibration samples"):
+                weighted_conformal_quantile(np.arange(1.0, min_n), weights=None, alpha=alpha)
+        assert weighted_conformal_quantile(np.arange(1.0, min_n + 1), weights=None, alpha=alpha) == float(min_n)
+
+    # Row-order invariance for both StandardCQR and WeightedCQR (same-day ties + cross-day shuffling)
+    rng = np.random.default_rng(77)
+    n = 80
+    # Repeated dates (4 trades per day) and repeated scores to exercise tie handling
+    dates = np.repeat(np.arange(20), 4)
+    q_cal = _base_q(n, center=120.0)
+    y_cal = 120.0 + rng.choice([-25.0, -10.0, 0.0, 10.0, 25.0], size=n)
+    ou_cal = rng.uniform(0.0, 1.0, size=n)
+    sp_cal = rng.uniform(0.0, 1.0, size=n)
+    perm = rng.permutation(n)
+
+    s1 = StandardCQR(use_guardrail=True).fit(y_cal, q_cal, ou_cal, sp_cal)
+    s2 = StandardCQR(use_guardrail=True).fit(y_cal[perm], q_cal[perm], ou_cal[perm], sp_cal[perm])
+    assert s1.adjustments_ == pytest.approx(s2.adjustments_, abs=1e-12)
+
+    w1 = WeightedCQR(decay_gamma=0.95, use_guardrail=True).fit(y_cal, q_cal, dates, ou_cal, sp_cal)
+    w2 = WeightedCQR(decay_gamma=0.95, use_guardrail=True).fit(
+        y_cal[perm], q_cal[perm], dates[perm], ou_cal[perm], sp_cal[perm]
+    )
+    assert w1.adjustments_ == pytest.approx(w2.adjustments_, abs=1e-12)
+
+    # Same-day update permutation invariance
+    n_day = 12
+    day_dates = np.full(n_day, 21, dtype=int)
+    y_day = 120.0 + rng.normal(0.0, 30.0, size=n_day)
+    q_day = _base_q(n_day, center=120.0)
+    ou_day = rng.uniform(0.0, 1.0, size=n_day)
+    sp_day = rng.uniform(0.0, 1.0, size=n_day)
+    day_perm = rng.permutation(n_day)
+
+    w1.update(y_day, q_day, day_dates, ou_day, sp_day)
+    w2.update(y_day[day_perm], q_day[day_perm], day_dates[day_perm], ou_day[day_perm], sp_day[day_perm])
+    assert w1.adjustments_ == pytest.approx(w2.adjustments_, abs=1e-12)
+
+    # Single vs batch parity holds even under negative adjustments + floor binding
+    c_neg = StandardCQR(use_guardrail=False).fit(np.full(30, 5.0), _base_q(30, center=5.0, half_width_scale=3.0))
+    assert all(adj < 0.0 for adj in c_neg.adjustments_.values())
+    probe = _base_q(1, center=4.0, half_width_scale=2.0)
+    batch_out = c_neg.calibrate(probe)[0]
+    single_out = c_neg.calibrate_single(dict(zip(QUANTILES, probe[0])))
+    np.testing.assert_allclose(list(single_out.values()), batch_out, atol=1e-12, rtol=0)
+    assert np.min(batch_out) >= SPREAD_FLOOR_BPS
