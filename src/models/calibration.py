@@ -59,6 +59,10 @@ def compute_guardrail_half_widths(
     """
     if level not in LEVEL_TO_Z:
         raise ValueError(f"Unsupported confidence level {level!r}; expected {CONFIDENCE_LEVELS}")
+    if not math.isfinite(ou_scale_bps) or ou_scale_bps < 0.0:
+        raise ValueError(f"ou_scale_bps must be finite and >= 0, got {ou_scale_bps!r}")
+    if not math.isfinite(sparsity_scale_bps) or sparsity_scale_bps < 0.0:
+        raise ValueError(f"sparsity_scale_bps must be finite and >= 0, got {sparsity_scale_bps!r}")
     ou_arr = np.asarray(ou_staleness, dtype=np.float64)
     sp_arr = np.asarray(peer_sparsity, dtype=np.float64)
     s = np.clip(np.where(np.isfinite(ou_arr), ou_arr, 1.0), 0.0, 1.0)
@@ -193,8 +197,12 @@ class _BaseCQR:
         sparsity_scale_bps: float,
         spread_floor_bps: float,
     ) -> None:
-        if spread_floor_bps <= 1.0:
-            raise ValueError(f"spread_floor_bps must be > 1.0, got {spread_floor_bps}")
+        if not math.isfinite(spread_floor_bps) or spread_floor_bps <= 1.0:
+            raise ValueError(f"spread_floor_bps must be finite and > 1.0, got {spread_floor_bps}")
+        if not math.isfinite(ou_scale_bps) or ou_scale_bps < 0.0:
+            raise ValueError(f"ou_scale_bps must be finite and >= 0, got {ou_scale_bps!r}")
+        if not math.isfinite(sparsity_scale_bps) or sparsity_scale_bps < 0.0:
+            raise ValueError(f"sparsity_scale_bps must be finite and >= 0, got {sparsity_scale_bps!r}")
         self.use_guardrail = bool(use_guardrail)
         self.ou_scale_bps = float(ou_scale_bps)
         self.sparsity_scale_bps = float(sparsity_scale_bps)
@@ -450,11 +458,19 @@ class WeightedCQR(_BaseCQR):
         ordinals = _to_ordinal_array(dates_new)
         y_arr = np.asarray(y_new, dtype=np.float64)
         q_arr = np.asarray(q_preds_new, dtype=np.float64)
-        if ordinals.shape[0] == 0 and y_arr.size == 0 and q_arr.shape[0] == 0:
-            if ou_staleness_new is not None and len(ou_staleness_new) != 0:
-                raise ValueError("ou_staleness_new length must match y_new length")
-            if peer_sparsity_new is not None and len(peer_sparsity_new) != 0:
-                raise ValueError("peer_sparsity_new length must match y_new length")
+        if y_arr.ndim != 1:
+            raise ValueError(f"y_new must be 1D, got shape {y_arr.shape}")
+        if q_arr.ndim != 2 or q_arr.shape[1] != len(QUANTILES):
+            raise ValueError(f"Expected q_preds_new shape (n, {len(QUANTILES)}), got {q_arr.shape}")
+        if ordinals.shape[0] == 0 and y_arr.shape[0] == 0 and q_arr.shape[0] == 0:
+            if ou_staleness_new is not None:
+                ou_arr = np.asarray(ou_staleness_new, dtype=np.float64)
+                if ou_arr.ndim != 1 or ou_arr.shape[0] != 0:
+                    raise ValueError(f"ou_staleness_new must be 1D of length 0, got shape {ou_arr.shape}")
+            if peer_sparsity_new is not None:
+                sp_arr = np.asarray(peer_sparsity_new, dtype=np.float64)
+                if sp_arr.ndim != 1 or sp_arr.shape[0] != 0:
+                    raise ValueError(f"peer_sparsity_new must be 1D of length 0, got shape {sp_arr.shape}")
             return self
         new_scores = self._compute_scores(y_arr, q_arr, ou_staleness_new, peer_sparsity_new)
         if ordinals.shape[0] != next(iter(new_scores.values())).shape[0]:
