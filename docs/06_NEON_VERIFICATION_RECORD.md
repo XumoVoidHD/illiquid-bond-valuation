@@ -71,3 +71,13 @@ Reproduced against pre-fix commit `3035b9a` in an isolated archive and verified 
 
 - **Host `make` targets (`make setup`, `make run`, `make test` on host):** `make` binary is not installed on the Linux host (and system `python3` is `3.14.4`, whereas `.venv` and container use `3.12`). All `Makefile` `run` and `test` targets were verified inside the `python:3.12-slim` container (`--network none`), and fresh pinned dependency install was verified via `docker build --no-cache`.
 - **Final submission identity & freeze commit SHA:** Explicitly deferred by the user; placeholders retained and no freeze tag created.
+
+
+## 6. Parent Completion Check
+
+- Source reviewed: `9452cf8578da6a5294269eb56e47756e817a1a1d`; verified it matched `origin/main` and the checkout was clean.
+- Parent reviewed the DCF arithmetic and calibration validation diff, the normalization path, guarantee documentation, submission headings/744-word count, and this independent verification evidence.
+- Focused parent regression command: `.venv/bin/python -m pytest -q tests/test_calibration.py tests/test_invariants.py tests/test_adversarial.py::test_incomplete_trade_normalization_before_splits tests/test_adversarial.py::test_incomplete_trade_normalization_nonfinite_and_unknown_isin_rejection`.
+- Result: **43 passed in 22.71 seconds**; `compileall` and `git diff --check` also succeeded.
+- All six GitHub issues were resolved with verified fixes and closed with commit/test evidence. No unresolved implementation findings remain.
+- All three roadmap phases are implemented. Candidate identity and final submission SHA freeze remain intentionally deferred. Host `make` is an environment prerequisite; the supported Python 3.12 Docker path is fully verified offline as recorded above.
