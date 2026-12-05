@@ -18,7 +18,7 @@ A two-layer engine separates **credit-spread quantile estimation** (bps over G-S
 No GUI is required; deterministic CLI entrypoints drive the system:
 - `make run` (`python -m src.main --data-dir data --output artifacts/benchmark_report.json --seed 42`): loads or simulates missing data, runs walk-forward evaluation, prints tables, and writes strict JSON (`allow_nan=False`).
 - `python -m src.data {simulate,ingest,validate}`: generates synthetic markets or ingests offline FBIL, NSE/BSE, and Kaggle CSVs (zero runtime scraping).
-- `make test`: runs the 140-test `pytest` suite.
+- `make test`: runs the 150-test `pytest` suite.
 
 ## 4. System Architecture & Technical Approach
 
@@ -36,7 +36,7 @@ No GUI is required; deterministic CLI entrypoints drive the system:
 Walk-forward split (`Train: 5,032` < `2025-03-01`; `Calib: 1,515` `2025-03-01..2025-07-01`; `Test >= 2025-07-01`, `Stress >= 2025-10-03`):
 - **Observed Test (`n=2,055`):** MAE `11.57 bp` (`0.427% par`). `WeightedCQR` reaches `89.1%` 90%-PICP (`43.6 bp` width, `58.5 bp` Winkler) vs `StandardCQR` (`84.4%`, `66.8`) and raw (`78.4%`, `69.5`); stress (`n=1,034`): `88.3%` vs `78.7%` / `73.1%`.
 - **Unobserved & Cold-Start (`n=1,862`):** MAE `23.94 bp` (`0.774% par`). `WeightedCQR` reaches `88.7%` 90%-PICP (`86.7 bp` width, `137.4` Winkler; cold-start `n=389`: `86.1%`, normal: `96.1%`, stress: `80.1%`) vs `StandardCQR` (`76.9%`) and raw (`73.9%`).
-- **Latency & Runtime:** Single-bond e2e (`n=500`): `p50=0.647 ms`, `p95=0.762 ms`, `p99=0.778 ms`; batch `2,750 bonds/s`; clean absent-data wall time `17.11s` host / `19.28s` Docker (`--network none`); `140` passing `pytest` tests (`139.21s` host, `140.39s` Docker).
+- **Latency & Runtime:** Single-bond e2e (`n=500`): `p50=0.650 ms`, `p95=0.819 ms`, `p99=1.599 ms`; batch `2,799 bonds/s`; clean absent-data wall time `16.98s` host / `19.03s` Docker (`--network none`); `150` passing `pytest` tests (`153.68s` host, `162.01s` Docker).
 
 ## 7. Trade-Off Analysis & Scalability Limits
 
@@ -46,6 +46,6 @@ Quantile LightGBM + CQR trades deep sequence models for sub-millisecond inferenc
 
 - **Tools & Models Used:** Codex (`gpt-6.1-sol`) for Phase 3 audit/plan; Antigravity (`Gemini 4 Hydrogen`, `Gemini 4 Neon`) for implementation and independent verification.
 - **Confirmed AI-Introduced Defects & Fixes:**
-  1. **DCF `0.01` price floor (`src/pricing/pricing.py`):** Clipped `clean_price` at `0.01`, breaking `dirty = clean + accrued` (30Y zero at 60% yield gave `dirty=0.00007456`, `clean=0.01`). Removed clipping and validated `1 + y/m > 0`.
-  2. **Incomplete trade skipping (`src/features/peers.py`):** Dropped rows missing price or yield while keeping original `calib_dates`, breaking alignment. Normalized once before splitting.
-  3. **Silent rank capping (`src/models/calibration.py`):** Clamped `ceil((n+1)*(1-alpha))` at `n` instead of rejecting small samples.
+  1. **DCF `0.01` floor & extreme yields (`src/pricing/pricing.py`):** Clipped `clean_price` at `0.01` (breaking `dirty = clean + accrued`) and missed near-boundary underflow/sensitivity overflow. Removed clipping, validated `1 + y/m > 0`, and hardened finiteness/error handling.
+  2. **Incomplete trade skipping (`src/features/peers.py`):** Dropped rows missing price or yield while keeping original `calib_dates`. Normalized once before splitting.
+  3. **Conformal rank & validation (`src/models/calibration.py`):** Clamped `ceil((n+1)*(1-alpha))` at `n`, accepted non-finite floors/scales, and skipped empty `update()` shape checks. Rejected unsupported ranks/shapes/non-finite parameters.
