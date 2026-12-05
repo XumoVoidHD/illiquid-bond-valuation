@@ -44,7 +44,7 @@ All implementation phases treat these ADRs as binding unless explicitly revised.
   - *Monte Carlo / Binomial-Trinomial Trees:* Simulate *assumed* theoretical rate paths without empirical calibration against realized valuation/staleness residuals.
   - *Raw Quantile GBDTs:* Consistently under-cover out-of-sample, especially under distribution shift.
   - *Standard Split Conformal (symmetric $\pm Q$ around median):* Applies a constant width regardless of whether a bond is a fresh `AAA` PSU or a 90-day stale `BBB` NBFC.
-- **Rationale:** CQR preserves adaptive, heteroscedastic per-bond interval widths while providing finite-sample coverage guarantees (~90% PICP for 90% intervals). `WeightedCQR` upweights recent calibration residuals so intervals widen rapidly during market stress regimes. The OU-scaled guardrail ensures stale/cold-start bonds never receive narrower intervals than fresher peers.
+- **Rationale:** CQR preserves adaptive, heteroscedastic per-bond interval widths while providing finite-sample coverage guarantees (~90% PICP for 90% intervals) under exchangeability in unweighted `StandardCQR`. `WeightedCQR` uses exponential decay and Kish effective sample size as an empirical adaptation heuristic under market stress drift (without claiming exchangeable split-conformal guarantees under arbitrary distribution shift). With raw quantile predictions and calibration state held fixed (before lower spread-floor clipping), the OU-scaled guardrail ensures strictly wider intervals for higher staleness and peer sparsity; end-to-end counterfactual width can still vary when base-model raw quantile widths differ across features.
 
 ---
 
