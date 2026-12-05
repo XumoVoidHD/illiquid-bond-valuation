@@ -4,7 +4,7 @@
 
 ## 1. Current Verified State (Phases 1–3 Complete)
 
-All three implementation phases are complete on `main`, verified with **140 passing `pytest` tests** (host and network-disabled `python:3.12-slim` Docker container) and clean absent-data execution in **17.11s** host / **19.28s** Docker (`< 180s` target).
+All three implementation phases are complete on `main`, verified with **150 passing `pytest` tests** (host `153.68s` and network-disabled `python:3.12-slim` Docker container `162.01s`) and clean absent-data execution in **16.98s** host / **19.03s** Docker (`< 180s` target).
 
 ### Implemented Modules (`src/`)
 - **Data Layer ([src/data/](file:///home/ubuntu/.t3/scratch/2026-12-05-task-data-acquisition-simulation-ingestion-1a0e87da/src/data/)):**
@@ -22,7 +22,7 @@ All three implementation phases are complete on `main`, verified with **140 pass
 
 ### Packaging & Automated Test Suite
 - **Packaging:** `Makefile` (`setup`, `run`, `test`), `Dockerfile` (`python:3.12-slim` + `libgomp1` + `make`), pinned `requirements.txt`, `pyproject.toml`.
-- **Tests (`tests/` — 140 passing):**
+- **Tests (`tests/` — 150 passing):**
   - Phase 1–2 suites: `test_adapters.py`, `test_benchmarks.py`, `test_features.py`, `test_models_and_calibration.py`, `test_pipeline.py`, `test_pricing.py`, `test_simulator.py`, `test_validation.py`.
   - Phase 3 suites: `test_invariants.py` (DCF below `0.01`, yield domain, pull-to-par clean vs dirty, `1D`/`30Y` edge cases, unseen ISIN/issuer e2e), `test_calibration.py` (rank bounds, negative CQR scores, metadata validation, conditional guardrail & counterexample), `test_adversarial.py` (incomplete trade normalization, same-day/future perturbation, row-order invariance, truth exclusion, clean-run determinism).
 
@@ -30,8 +30,8 @@ All three implementation phases are complete on `main`, verified with **140 pass
 
 ## 2. Phase 3 Verification & Submission Gate Status
 
-1. **Completed by Hydrogen:** Core correctness fixes (Issues #1–#4), invariant/calibration/adversarial tests, `Makefile`/`Dockerfile`/docs, `SUBMISSION.md` draft with deferred personal details.
-2. **Remaining Before Freeze:**
-   - Independent Neon verification pass & adversarial review.
-   - Parent verification & closing of GitHub issues #1–#4.
+1. **Completed by Hydrogen:** Core correctness fixes (Issues #1–#4), initial Phase 3 invariant/calibration/adversarial tests, `Makefile`/`Dockerfile`/docs, `SUBMISSION.md` draft with deferred personal details.
+2. **Completed by Neon:** Independent audit & reproduction of Issues #1–#4, filed Issues #5–#6 with small hardening fixes, added 10 high-value behavior/regression tests (`150` passing host & offline Docker), verified fresh `--no-cache` container install and `< 20s` offline `make run`, recorded in [docs/06_NEON_VERIFICATION_RECORD.md](file:///home/ubuntu/.t3/scratch/2026-12-05-task-data-acquisition-simulation-ingestion-1a0e87da/docs/06_NEON_VERIFICATION_RECORD.md).
+3. **Remaining Before Freeze:**
+   - Parent verification & closing of GitHub issues #1–#6.
    - Candidate fills personal details & freezes final commit SHA in `SUBMISSION.md`.
