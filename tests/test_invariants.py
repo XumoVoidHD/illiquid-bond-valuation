@@ -263,3 +263,163 @@ def test_unseen_isin_and_issuer_end_to_end_invariants_and_parity() -> None:
         cp_vals = [priced.clean_price_quantiles[q] for q in QUANTILES]
         assert np.all(np.diff(cp_vals) >= -1e-12)
         assert all(math.isfinite(v) for v in cp_vals)
+
+
+@pytest.mark.parametrize(
+    "settle,issue,maturity,coupon,freq,dc,extreme_yield",
+    [
+        # Near lower compounding boundary: base > 0 yet base**tau underflows to 0.0
+        (date(2025, 1, 1), date(2025, 1, 1), date(2055, 1, 1), 0.0, 0, "ACT/365", -99.99999999999999),
+        (date(2025, 1, 1), date(2025, 1, 1), date(2055, 1, 1), 8.0, 2, "ACT/365", -199.999999999999),
+        # Extreme high yield on short coupon bond: dp is finite, base**2 overflows in convexity
+        (date(2025, 1, 1), date(2025, 1, 1), date(2025, 4, 1), 8.0, 2, "ACT/365", 2e202),
+    ],
+)
+def test_extreme_yield_underflow_and_sensitivity_overflow_raise_value_error(
+    settle: date,
+    issue: date,
+    maturity: date,
+    coupon: float,
+    freq: int,
+    dc: str,
+    extreme_yield: float,
+) -> None:
+    """Issue #5 regression: extreme yields raise ValueError, never ZeroDivisionError/OverflowError."""
+    args = (settle, issue, maturity, coupon, freq, dc)
+    # Sensitivities and distribution mapping must always fail cleanly with ValueError
+    for fn in (macaulay_duration, modified_duration, convexity, dv01):
+        with pytest.raises(ValueError):
+            fn(*args, extreme_yield)
+
+    b = bond(
+        isin="EXTREME_YIELD",
+        coupon_pct=coupon,
+        coupon_freq=freq,
+        day_count=dc,
+        issue_date=issue,
+        maturity_date=maturity,
+    )
+    with pytest.raises(ValueError):
+        price_spread_distribution(b, settle, extreme_yield, {0.50: 0.0})
+
+    # Underflow yields must also fail cleanly in price-only paths
+    if extreme_yield < 0.0:
+        for fn in (dirty_price, clean_price_from_yield):
+            with pytest.raises(ValueError):
+                fn(*args, extreme_yield)
+
+
+def test_price_identity_convexity_asymmetry_and_face_value_scaling() -> None:
+    """Verify dirty = clean + accrued, quantile inversion, convexity asymmetry, and DV01 scaling."""
+    cases = [
+        bond("NEAR_1D", coupon_pct=8.5, coupon_freq=2, day_count="ACT/ACT", maturity_date=EVAL + timedelta(days=1)),
+        bond("MED_5Y", coupon_pct=7.5, coupon_freq=1, day_count="30/360", maturity_date=EVAL + timedelta(days=1826)),
+        bond("LONG_30Y_ZC", coupon_pct=0.0, coupon_freq=0, day_count="ACT/365", maturity_date=EVAL + timedelta(days=10957)),
+        # Distressed high-yield coupon bond where dirty_price < accrued_interest -> clean_price < 0
+        bond("DISTRESSED", coupon_pct=12.0, coupon_freq=2, day_count="ACT/365", maturity_date=EVAL + timedelta(days=3650)),
+    ]
+    spreads_9 = {q: 60.0 + 25.0 * idx for idx, q in enumerate(QUANTILES)}
+
+    for b in cases:
+        bench = 500.0 if b.isin == "DISTRESSED" else 7.0
+        res_100 = price_spread_distribution(b, EVAL, bench, spreads_9)
+        res_10k = price_spread_distribution(
+            BondMasterRecord(**{**b.__dict__, "face_value": 10000.0}),
+            EVAL,
+            bench,
+            spreads_9,
+        )
+
+        # Exact dirty = clean + accrued and strict inverse quantile mapping across all 9 quantiles
+        for q in QUANTILES:
+            inv_q = round(1.0 - q, 6)
+            assert (
+                res_100.dirty_price_at_spread_quantile[q] - res_100.clean_price_at_spread_quantile[q]
+                == pytest.approx(res_100.accrued_interest, abs=1e-12)
+            )
+            assert res_100.clean_price_quantiles[inv_q] == pytest.approx(
+                res_100.clean_price_at_spread_quantile[q], abs=1e-12
+            )
+            assert res_100.dirty_price_quantiles[inv_q] == pytest.approx(
+                res_100.dirty_price_at_spread_quantile[q], abs=1e-12
+            )
+
+        # Strict ascending price quantiles for strictly ascending spread quantiles
+        cp_asc = [res_100.clean_price_quantiles[q] for q in QUANTILES]
+        dp_asc = [res_100.dirty_price_quantiles[q] for q in QUANTILES]
+        assert np.all(np.diff(cp_asc) > 0.0)
+        assert np.all(np.diff(dp_asc) > 0.0)
+
+        # Positive convexity: symmetric spread shocks yield larger upside than downside price move
+        sym = price_spread_distribution(b, EVAL, bench, {0.10: 100.0, 0.50: 200.0, 0.90: 300.0})
+        upside = sym.clean_price_at_spread_quantile[0.10] - sym.clean_price_at_spread_quantile[0.50]
+        downside = sym.clean_price_at_spread_quantile[0.50] - sym.clean_price_at_spread_quantile[0.90]
+        assert upside > downside > 0.0
+
+        # % of par prices & durations invariant to face_value; DV01 scales linearly
+        assert res_10k.median_clean_price == pytest.approx(res_100.median_clean_price, rel=1e-12)
+        assert res_10k.accrued_interest == pytest.approx(res_100.accrued_interest, rel=1e-12)
+        assert res_10k.modified_duration == pytest.approx(res_100.modified_duration, rel=1e-12)
+        assert res_10k.dv01 == pytest.approx(100.0 * res_100.dv01, rel=1e-12)
+
+    # Tied spreads (e.g. spread floor binding) produce flat, non-crossing price quantiles
+    tied = price_spread_distribution(cases[1], EVAL, 7.0, {q: SPREAD_FLOOR_BPS for q in QUANTILES})
+    assert np.allclose(list(tied.clean_price_quantiles.values()), tied.median_clean_price, atol=1e-12)
+
+
+def test_unseen_cold_start_zero_peer_fallback_whole_pipeline_and_extreme_curve() -> None:
+    """Cold-start unseen bond with zero peer history (fallback level 6) flows cleanly end-to-end."""
+    import pandas as pd
+
+    rng = np.random.default_rng(19)
+    # Train model & calibrators on normal history, then infer against an engine with ZERO prior trades
+    peers = [bond(f"TR{i}", issuer=f"TrainIss{i}", rating="AA", sector="Banking") for i in range(6)]
+    trades = [trade(p, age=d, spread=110.0 + 4.0 * i) for i, p in enumerate(peers) for d in (2, 7, 14)]
+    train_eng = engine(peers, trades)
+    X_tr, y_tr, _, _ = train_eng.compute_observed_targets(trades)
+    X_df = pd.DataFrame(np.tile(X_tr.to_numpy(dtype=np.float64), (3, 1)), columns=FEATURE_COLUMNS)
+    y_vec = np.tile(y_tr, 3) + rng.normal(0.0, 5.0, len(X_df))
+
+    model = QuantileSpreadModel(n_estimators=15, min_child_samples=5, random_state=42).fit(X_df, y_vec)
+    q_cal = model.predict_quantiles(X_df)
+    std_cqr = StandardCQR(use_guardrail=True).fit(
+        y_vec, q_cal, X_df["ou_staleness"].to_numpy(), X_df["peer_sparsity_score"].to_numpy()
+    )
+    wcqr = WeightedCQR(use_guardrail=True).fit(
+        y_vec, q_cal, np.arange(len(y_vec)), X_df["ou_staleness"].to_numpy(), X_df["peer_sparsity_score"].to_numpy()
+    )
+
+    empty_eng = engine([], [])  # Zero observed trades -> level-6 fallback, NaN peer & anchor features
+    unseen_bonds = [
+        bond("COLD_ZERO_1D", issuer="GhostA", rating="BBB", sector="NBFC", seniority="Subordinated",
+             coupon_pct=9.25, coupon_freq=2, day_count="ACT/365", maturity_date=EVAL + timedelta(days=1)),
+        bond("COLD_ZERO_30Y", issuer="GhostB", rating="A", sector="Infrastructure",
+             coupon_pct=0.0, coupon_freq=0, day_count="ACT/ACT", maturity_date=EVAL + timedelta(days=10957)),
+    ]
+    X_cold = empty_eng.build_features_batch([(EVAL, b) for b in unseen_bonds])
+    q_raw_b = model.predict_quantiles(X_cold)
+    ou_b = X_cold["ou_staleness"].to_numpy(dtype=np.float64)
+    sp_b = X_cold["peer_sparsity_score"].to_numpy(dtype=np.float64)
+    q_std_b = std_cqr.calibrate(q_raw_b, ou_b, sp_b)
+    q_w_b = wcqr.calibrate(q_raw_b, ou_b, sp_b)
+
+    for i, b in enumerate(unseen_bonds):
+        feats = empty_eng.build_features_single(b, EVAL)
+        assert feats["is_cold_start"] == 1.0
+        assert feats["peer_fallback_level"] == 6.0
+        assert feats["peer_sparsity_score"] == 1.0
+        assert math.isnan(feats["peer_spread_bps"]) and math.isnan(feats["anchor_spread_bps"])
+
+        q_raw_s = model.predict_single(feats)
+        q_std_s = std_cqr.calibrate_single(q_raw_s, feats["ou_staleness"], feats["peer_sparsity_score"])
+        q_w_s = wcqr.calibrate_single(q_raw_s, feats["ou_staleness"], feats["peer_sparsity_score"])
+        np.testing.assert_allclose(list(q_raw_s.values()), q_raw_b[i], atol=1e-10, rtol=0)
+        np.testing.assert_allclose(list(q_std_s.values()), q_std_b[i], atol=1e-10, rtol=0)
+        np.testing.assert_allclose(list(q_w_s.values()), q_w_b[i], atol=1e-10, rtol=0)
+
+        for bench_y in (feats["benchmark_yield_pct"], 25.0):
+            priced = price_spread_distribution(b, EVAL, bench_y, q_w_s)
+            cp = [priced.clean_price_quantiles[q] for q in QUANTILES]
+            assert all(math.isfinite(v) for v in cp)
+            assert np.all(np.diff(cp) >= -1e-12)
+            assert priced.modified_duration > 0.0 and priced.dv01 > 0.0 and priced.convexity > 0.0
