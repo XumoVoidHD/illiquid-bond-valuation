@@ -1,4 +1,18 @@
-"""Standard CQR and Regime-Adaptive Exponentially Weighted CQR calibration."""
+"""Standard CQR and Regime-Adaptive Exponentially Weighted CQR calibration.
+
+Notes on guarantees and monotonicity:
+- ``StandardCQR`` uses unweighted finite-sample split-conformal order statistics
+  ``ceil((1 - alpha) * (n + 1))`` and requires ``ceil((1 - alpha) * (n + 1)) <= n``;
+  under exchangeability of calibration and test residuals, it provides the finite-sample
+  ``1 - alpha`` marginal coverage guarantee.
+- ``WeightedCQR`` uses Kish effective sample size ``n_eff`` with exponential time-decay
+  weights as an *empirical* adaptation heuristic under market regime drift; it does not
+  carry the exchangeable split-conformal guarantee under arbitrary distribution shift.
+- Guardrail expansion is *conditionally* monotone in ``ou_staleness`` and ``peer_sparsity``
+  only when raw model quantile predictions and fitted calibrator adjustments are held fixed
+  (and before the lower spread floor binds). It does not guarantee end-to-end counterfactual
+  interval-width monotonicity when the base model's raw quantile predictions change.
+"""
 
 from __future__ import annotations
 
@@ -38,7 +52,11 @@ def compute_guardrail_half_widths(
     ou_scale_bps: float = 12.0,
     sparsity_scale_bps: float = 8.0,
 ) -> np.ndarray:
-    """Non-decreasing uncertainty floor half-width in OU staleness and peer sparsity."""
+    """Conditional uncertainty floor half-width, monotone in OU staleness and peer sparsity.
+
+    Increases strictly with ``ou_staleness`` and ``peer_sparsity`` for fixed raw quantile
+    predictions and calibrator adjustments (before lower spread-floor clipping).
+    """
     if level not in LEVEL_TO_Z:
         raise ValueError(f"Unsupported confidence level {level!r}; expected {CONFIDENCE_LEVELS}")
     ou_arr = np.asarray(ou_staleness, dtype=np.float64)
@@ -53,11 +71,15 @@ def enforce_interval_nesting(
     spread_floor_bps: float = SPREAD_FLOOR_BPS,
 ) -> np.ndarray:
     """Enforce outward monotonic nesting around the median and apply > 1.0 bp spread floor."""
+    if not math.isfinite(spread_floor_bps) or spread_floor_bps <= 1.0:
+        raise ValueError(f"spread_floor_bps must be finite and > 1.0, got {spread_floor_bps}")
     arr = np.asarray(q_preds, dtype=np.float64)
     if arr.ndim != 2 or arr.shape[1] != len(QUANTILES):
         raise ValueError(f"Expected shape (n, {len(QUANTILES)}), got {arr.shape}")
     if arr.shape[0] == 0:
         return arr.copy()
+    if not np.all(np.isfinite(arr)):
+        raise ValueError("q_preds must contain only finite values")
 
     out = arr.copy()
     med = out[:, 4]
@@ -88,16 +110,34 @@ def weighted_conformal_quantile(
     weights: np.ndarray | None,
     alpha: float,
 ) -> float:
-    """Compute finite-sample conformal quantile (unweighted or Kish-weighted)."""
+    """Compute conformal quantile: exact finite-sample rank (unweighted) or Kish-weighted empirical.
+
+    For unweighted conformal calibration (``weights is None``), requires
+    ``ceil((1 - alpha) * (n + 1)) <= n`` and raises ``ValueError`` if ``n`` is too small
+    for the requested confidence level ``1 - alpha``.
+
+    For weighted calibration (``weights is not None``), computes an empirical Kish-weighted
+    quantile intended for regime-adaptive drift heuristics rather than exact exchangeable
+    finite-sample coverage guarantees.
+    """
     s = np.asarray(scores, dtype=np.float64)
+    if s.ndim != 1:
+        raise ValueError(f"scores must be 1D, got shape {s.shape}")
     if s.size == 0:
         raise ValueError("Cannot compute conformal quantile from empty scores")
-    if not (0.0 < alpha < 1.0):
+    if not np.all(np.isfinite(s)):
+        raise ValueError("scores must contain only finite values")
+    if not math.isfinite(alpha) or not (0.0 < alpha < 1.0):
         raise ValueError(f"alpha must lie in (0, 1), got {alpha}")
 
     if weights is None:
         n = s.size
-        rank = min(n, math.ceil((1.0 - alpha) * (n + 1)))
+        rank = math.ceil(round((1.0 - alpha) * (n + 1), 12))
+        if rank > n:
+            raise ValueError(
+                f"Insufficient calibration samples (n={n}) for confidence level "
+                f"{1.0 - alpha:.4g} (alpha={alpha:.4g}): required rank {rank} > n"
+            )
         # Select the conformal order statistic directly. NumPy's "higher"
         # quantile indexes on (n - 1), so rank / n can select the next score.
         return float(np.partition(s, rank - 1)[rank - 1])
@@ -105,16 +145,20 @@ def weighted_conformal_quantile(
     w = np.asarray(weights, dtype=np.float64)
     if w.shape != s.shape:
         raise ValueError(f"weights shape {w.shape} must match scores shape {s.shape}")
-    valid = np.isfinite(w) & (w > 0.0) & np.isfinite(s)
+    if not np.all(np.isfinite(w)):
+        raise ValueError("weights must contain only finite values")
+    if np.any(w < 0.0):
+        raise ValueError("weights must be non-negative")
+    valid = w > 0.0
     if not np.any(valid):
-        return weighted_conformal_quantile(s, None, alpha)
+        raise ValueError("weights must contain at least one positive value")
     s_val = s[valid]
     w_val = w[valid]
 
     w_sum = float(np.sum(w_val))
     w_sq_sum = float(np.sum(w_val * w_val))
     if w_sum <= 0.0 or w_sq_sum <= 0.0:
-        return weighted_conformal_quantile(s_val, None, alpha)
+        raise ValueError("weights must have positive sum and squared sum")
 
     p = w_val / w_sum
     n_eff = (w_sum * w_sum) / w_sq_sum
@@ -128,8 +172,11 @@ def weighted_conformal_quantile(
 
 
 def _to_ordinal_array(dates_seq: Sequence[date | int] | np.ndarray) -> np.ndarray:
-    if isinstance(dates_seq, np.ndarray) and np.issubdtype(dates_seq.dtype, np.integer):
-        return dates_seq.astype(np.int64, copy=False)
+    if isinstance(dates_seq, np.ndarray):
+        if dates_seq.ndim != 1:
+            raise ValueError(f"dates sequence must be 1D, got shape {dates_seq.shape}")
+        if np.issubdtype(dates_seq.dtype, np.integer):
+            return dates_seq.astype(np.int64, copy=False)
     out = np.empty(len(dates_seq), dtype=np.int64)
     for i, item in enumerate(dates_seq):
         out[i] = item.toordinal() if isinstance(item, date) else int(item)
@@ -163,28 +210,39 @@ class _BaseCQR:
         arr = np.asarray(q_preds, dtype=np.float64)
         if arr.ndim != 2 or arr.shape[1] != len(QUANTILES):
             raise ValueError(f"Expected shape (n, {len(QUANTILES)}), got {arr.shape}")
-        if arr.shape[0] == 0:
+        if arr.shape[0] > 0 and not np.all(np.isfinite(arr)):
+            raise ValueError("q_preds must contain only finite values")
+
+        n_rows = arr.shape[0]
+        s_arr: np.ndarray | None = None
+        p_arr: np.ndarray | None = None
+        if ou_staleness is not None:
+            s_arr = np.asarray(ou_staleness, dtype=np.float64)
+            if s_arr.ndim != 1 or s_arr.shape[0] != n_rows:
+                raise ValueError(
+                    f"ou_staleness must be 1D of length {n_rows}, got shape {s_arr.shape}"
+                )
+        if peer_sparsity is not None:
+            p_arr = np.asarray(peer_sparsity, dtype=np.float64)
+            if p_arr.ndim != 1 or p_arr.shape[0] != n_rows:
+                raise ValueError(
+                    f"peer_sparsity must be 1D of length {n_rows}, got shape {p_arr.shape}"
+                )
+
+        if n_rows == 0:
             return arr.copy()
         out = arr.copy()
         if not self.use_guardrail:
             return out
-        if ou_staleness is None and peer_sparsity is None:
+        if s_arr is None and p_arr is None:
             return out
 
-        s_arr = (
-            np.zeros(arr.shape[0], dtype=np.float64)
-            if ou_staleness is None
-            else np.asarray(ou_staleness, dtype=np.float64)
-        )
-        p_arr = (
-            np.zeros(arr.shape[0], dtype=np.float64)
-            if peer_sparsity is None
-            else np.asarray(peer_sparsity, dtype=np.float64)
-        )
+        s_vec = np.zeros(n_rows, dtype=np.float64) if s_arr is None else s_arr
+        p_vec = np.zeros(n_rows, dtype=np.float64) if p_arr is None else p_arr
         for lvl, (lo_idx, hi_idx) in _LEVEL_INDEX_PAIRS.items():
             hw = compute_guardrail_half_widths(
-                s_arr,
-                p_arr,
+                s_vec,
+                p_vec,
                 level=lvl,
                 ou_scale_bps=self.ou_scale_bps,
                 sparsity_scale_bps=self.sparsity_scale_bps,
@@ -201,6 +259,12 @@ class _BaseCQR:
         peer_sparsity: np.ndarray | Sequence[float] | None,
     ) -> dict[float, np.ndarray]:
         y_arr = np.asarray(y_true, dtype=np.float64)
+        if y_arr.ndim != 1:
+            raise ValueError(f"y_true must be 1D, got shape {y_arr.shape}")
+        if y_arr.shape[0] == 0:
+            raise ValueError("y_true must not be empty")
+        if not np.all(np.isfinite(y_arr)):
+            raise ValueError("y_true must contain only finite values")
         guarded = self._apply_guardrail(q_preds, ou_staleness, peer_sparsity)
         if y_arr.shape[0] != guarded.shape[0]:
             raise ValueError(f"Mismatched lengths: y={y_arr.shape[0]}, q_preds={guarded.shape[0]}")
@@ -215,7 +279,7 @@ class _BaseCQR:
         ou_staleness: np.ndarray | Sequence[float] | None = None,
         peer_sparsity: np.ndarray | Sequence[float] | None = None,
     ) -> np.ndarray:
-        """Apply guardrail + learned conformal adjustments and enforce interval nesting."""
+        """Apply conditional guardrail + learned conformal adjustments and enforce nesting."""
         if not self.adjustments_:
             raise RuntimeError("Calibrator must be fitted before calibrate()")
         out = self._apply_guardrail(q_preds, ou_staleness, peer_sparsity)
@@ -238,6 +302,8 @@ class _BaseCQR:
             raise RuntimeError("Calibrator must be fitted before calibrate_single()")
 
         vals = [float(q_dict[q]) for q in QUANTILES]
+        if not all(math.isfinite(v) for v in vals):
+            raise ValueError("q_dict quantile predictions must contain only finite values")
         if self.use_guardrail and (ou_staleness is not None or peer_sparsity is not None):
             s_val = 0.0 if ou_staleness is None else float(ou_staleness)
             p_val = 0.0 if peer_sparsity is None else float(peer_sparsity)
@@ -301,7 +367,13 @@ class StandardCQR(_BaseCQR):
 
 
 class WeightedCQR(_BaseCQR):
-    """Regime-Adaptive Exponentially Weighted CQR with causal rolling updates."""
+    """Empirical Regime-Adaptive Exponentially Weighted CQR with causal rolling updates.
+
+    Uses exponential time decay ``decay_gamma ** age_days`` and Kish effective sample size
+    for rapid adaptation under distribution drift. Unlike unweighted ``StandardCQR`` under
+    exchangeability, Kish-weighted calibration is an empirical heuristic and does not hold
+    exact finite-sample split-conformal coverage guarantees under arbitrary drift.
+    """
 
     def __init__(
         self,
@@ -376,9 +448,15 @@ class WeightedCQR(_BaseCQR):
     ) -> WeightedCQR:
         """Causally incorporate newly realized observed trades into rolling conformal scores."""
         ordinals = _to_ordinal_array(dates_new)
-        if ordinals.shape[0] == 0:
+        y_arr = np.asarray(y_new, dtype=np.float64)
+        q_arr = np.asarray(q_preds_new, dtype=np.float64)
+        if ordinals.shape[0] == 0 and y_arr.size == 0 and q_arr.shape[0] == 0:
+            if ou_staleness_new is not None and len(ou_staleness_new) != 0:
+                raise ValueError("ou_staleness_new length must match y_new length")
+            if peer_sparsity_new is not None and len(peer_sparsity_new) != 0:
+                raise ValueError("peer_sparsity_new length must match y_new length")
             return self
-        new_scores = self._compute_scores(y_new, q_preds_new, ou_staleness_new, peer_sparsity_new)
+        new_scores = self._compute_scores(y_arr, q_arr, ou_staleness_new, peer_sparsity_new)
         if ordinals.shape[0] != next(iter(new_scores.values())).shape[0]:
             raise ValueError("dates_new length must match y_new length")
 
