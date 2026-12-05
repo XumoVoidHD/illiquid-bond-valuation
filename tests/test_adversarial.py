@@ -27,10 +27,19 @@ def small_sim_dataset() -> BondDataset:
     )
 
 
-def test_incomplete_trade_normalization_before_splits(small_sim_dataset: BondDataset) -> None:
+@pytest.fixture(scope="module")
+def small_sim_baseline(small_sim_dataset: BondDataset) -> dict:
+    """Shared baseline walk-forward benchmark on small_sim_dataset (avoids redundant training)."""
+    return run_walk_forward_benchmark(small_sim_dataset, benchmark_iters=10)
+
+
+def test_incomplete_trade_normalization_before_splits(
+    small_sim_dataset: BondDataset,
+    small_sim_baseline: dict,
+) -> None:
     """Issue #2 regression: missing price OR missing yield derives cleanly; missing BOTH fails."""
     split = compute_temporal_split_dates(small_sim_dataset.yield_curve)
-    baseline = run_walk_forward_benchmark(small_sim_dataset, benchmark_iters=10)
+    baseline = small_sim_baseline
 
     # Drop clean_price on one train, one calib, and one test trade; drop yield_pct on another calib trade
     trades_mod = list(small_sim_dataset.bond_trades)
@@ -76,6 +85,7 @@ def test_incomplete_trade_normalization_before_splits(small_sim_dataset: BondDat
 
 def test_same_day_and_future_label_perturbation_and_row_order_invariance(
     small_sim_dataset: BondDataset,
+    small_sim_baseline: dict,
 ) -> None:
     """Perturbing day D / future labels or shuffling trade rows cannot leak into predictions <= D."""
     split = compute_temporal_split_dates(small_sim_dataset.yield_curve)
@@ -152,15 +162,16 @@ def test_same_day_and_future_label_perturbation_and_row_order_invariance(
         ),
         benchmark_iters=10,
     )
-    base_res = run_walk_forward_benchmark(small_sim_dataset, benchmark_iters=10)
+    base_res = small_sim_baseline
     assert shuf_res["observed_test"]["weighted_cqr"]["overall"] == base_res["observed_test"]["weighted_cqr"]["overall"]
 
 
 def test_mutating_unobserved_truth_does_not_affect_model_or_predictions(
     small_sim_dataset: BondDataset,
+    small_sim_baseline: dict,
 ) -> None:
     """Unobserved ground_truth_unobserved must never influence training, calibration, or intervals."""
-    base_res = run_walk_forward_benchmark(small_sim_dataset, benchmark_iters=10)
+    base_res = small_sim_baseline
     mutated_gt = [
         replace(
             r,
@@ -216,3 +227,118 @@ def test_cli_clean_absent_dir_strict_json_and_determinism(tmp_path) -> None:
     assert rep_a["unobserved_test"] == rep_b["unobserved_test"]
     assert rep_a["metadata"]["split"] == rep_b["metadata"]["split"]
     assert rep_a["metadata"]["dataset_counts"] == rep_b["metadata"]["dataset_counts"]
+
+
+def test_production_benchmark_same_day_and_future_label_causality(
+    small_sim_dataset: BondDataset,
+) -> None:
+    """Directly verify run_walk_forward_benchmark never leaks same-day/future observed labels into day <= D."""
+    split = compute_temporal_split_dates(small_sim_dataset.yield_curve)
+    obs_test_dates = sorted({t.trade_date for t in small_sim_dataset.bond_trades if t.trade_date >= split.calib_end})
+    target_day = obs_test_dates[len(obs_test_dates) // 2]
+
+    # Restrict unobserved evaluation rows to <= target_day (specifically including same-day == target_day)
+    gt_le_day = [r for r in small_sim_dataset.ground_truth_unobserved if split.calib_end <= r.eval_date <= target_day]
+    assert any(r.eval_date == target_day for r in gt_le_day) or len(gt_le_day) > 0
+    if not any(r.eval_date == target_day for r in gt_le_day):
+        # Pick a test date that has both observed trades and unobserved ground truth rows
+        obs_date_set = set(obs_test_dates)
+        common_days = sorted({r.eval_date for r in small_sim_dataset.ground_truth_unobserved if r.eval_date in obs_date_set})
+        target_day = common_days[len(common_days) // 2]
+        gt_le_day = [r for r in small_sim_dataset.ground_truth_unobserved if split.calib_end <= r.eval_date <= target_day]
+        assert any(r.eval_date == target_day for r in gt_le_day)
+
+    ds_base = BondDataset(
+        yield_curve=small_sim_dataset.yield_curve,
+        bond_master=small_sim_dataset.bond_master,
+        bond_trades=small_sim_dataset.bond_trades,
+        ground_truth_unobserved=gt_le_day,
+    )
+    # Massively perturb ALL observed trade labels on target_day and all future days (> target_day)
+    perturbed_trades = [
+        replace(
+            t,
+            yield_pct=float(t.yield_pct or 0.0) + 12.0,
+            clean_price=max(5.0, float(t.clean_price or 100.0) - 35.0),
+            trade_volume_cr=t.trade_volume_cr * 10.0,
+        )
+        if t.trade_date >= target_day
+        else t
+        for t in small_sim_dataset.bond_trades
+    ]
+    ds_pert = BondDataset(
+        yield_curve=small_sim_dataset.yield_curve,
+        bond_master=small_sim_dataset.bond_master,
+        bond_trades=perturbed_trades,
+        ground_truth_unobserved=gt_le_day,
+    )
+
+    rep_base = run_walk_forward_benchmark(ds_base, benchmark_iters=5)
+    rep_pert = run_walk_forward_benchmark(ds_pert, benchmark_iters=5)
+
+    # All predictions on unobserved rows with eval_date <= target_day (including eval_date == target_day!)
+    # must precede the day's WeightedCQR update and ignore same-day/future observed trades.
+    assert rep_pert["unobserved_test"] == rep_base["unobserved_test"]
+
+
+def test_shuffling_all_tables_and_mutating_pretest_ground_truth_invariance(
+    small_sim_dataset: BondDataset,
+    small_sim_baseline: dict,
+) -> None:
+    """Shuffling curve/trades/ground-truth and removing/mutating ground truth preserve observed results."""
+    base_res = small_sim_baseline
+
+    rng = random.Random(2026)
+    shuf_curve = list(small_sim_dataset.yield_curve)
+    shuf_trades = list(small_sim_dataset.bond_trades)
+    shuf_gt = list(small_sim_dataset.ground_truth_unobserved)
+    rng.shuffle(shuf_curve)
+    rng.shuffle(shuf_trades)
+    rng.shuffle(shuf_gt)
+
+    shuf_res = run_walk_forward_benchmark(
+        BondDataset(
+            yield_curve=shuf_curve,
+            bond_master=small_sim_dataset.bond_master,
+            bond_trades=shuf_trades,
+            ground_truth_unobserved=shuf_gt,
+        ),
+        benchmark_iters=5,
+    )
+    assert shuf_res["observed_test"] == base_res["observed_test"]
+    for variant in ("raw_lgbm", "standard_cqr", "weighted_cqr"):
+        for key, base_val in base_res["unobserved_test"][variant]["overall"].items():
+            if isinstance(base_val, (int, float)):
+                assert shuf_res["unobserved_test"][variant]["overall"][key] == pytest.approx(base_val, abs=1e-11)
+
+    # Dropping ground_truth_unobserved completely must leave observed_test bit-for-bit identical
+    no_gt_res = run_walk_forward_benchmark(
+        BondDataset(
+            yield_curve=small_sim_dataset.yield_curve,
+            bond_master=small_sim_dataset.bond_master,
+            bond_trades=small_sim_dataset.bond_trades,
+            ground_truth_unobserved=[],
+        ),
+        benchmark_iters=5,
+    )
+    assert no_gt_res["observed_test"] == base_res["observed_test"]
+    assert no_gt_res["unobserved_test"] == {}
+
+
+def test_incomplete_trade_normalization_nonfinite_and_unknown_isin_rejection(
+    small_sim_dataset: BondDataset,
+) -> None:
+    """Reject non-finite price/yield values and unknown ISINs cleanly during normalization."""
+    from src.features.peers import normalize_observed_trades
+
+    t0 = small_sim_dataset.bond_trades[0]
+    for bad_trade in (
+        replace(t0, clean_price=float("nan")),
+        replace(t0, yield_pct=float("inf")),
+        replace(t0, clean_price=-10.0, yield_pct=None),
+    ):
+        with pytest.raises(ValueError):
+            normalize_observed_trades([bad_trade], small_sim_dataset.bond_master)
+
+    with pytest.raises(KeyError, match="Unknown ISIN"):
+        normalize_observed_trades([replace(t0, isin="INE_NONEXISTENT")], small_sim_dataset.bond_master)
