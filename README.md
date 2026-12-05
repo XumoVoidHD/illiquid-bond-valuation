@@ -40,7 +40,7 @@ make run
 # Configurable paths:
 make run DATA_DIR=/tmp/clean_data OUTPUT=/tmp/clean_out/report.json SEED=42
 
-# 3. Run full automated pytest suite (140 tests)
+# 3. Run full automated pytest suite (150 tests)
 make test
 # Or directly: .venv/bin/python -m pytest -q
 ```
@@ -67,7 +67,7 @@ docker run --rm --network none illiquid-bond-valuation:phase3 make test
 Latest run writes [artifacts/benchmark_report.json](file:///home/ubuntu/.t3/scratch/2026-12-05-task-data-acquisition-simulation-ingestion-1a0e87da/artifacts/benchmark_report.json):
 - **Observed Test (`n=2,055`):** `WeightedCQR` 90% PICP `89.1%` (Normal `90.0%`, Stress `88.3%`), spread MAE `11.57 bp`, clean-price MAE `0.427% par`, Winkler-90 `58.5 bp` (vs raw `78.4%` PICP / `69.5` Winkler).
 - **Unobserved & Cold-Start Test (`n=1,862`):** `WeightedCQR` 90% PICP `88.7%` (Cold-start `86.1%`, Normal `96.1%`, Stress `80.1%`), spread MAE `23.94 bp`, clean-price MAE `0.774% par`, Winkler-90 `137.4 bp`.
-- **Latency & Wall Time:** Single-bond e2e `p50=0.647 ms` (`p95=0.762 ms`, `p99=0.778 ms`); batch `2,750 bonds/s`; clean absent-data end-to-end runtime `17.11s` host / `19.28s` Docker (`< 180s` limit).
+- **Latency & Wall Time:** Single-bond e2e `p50=0.650 ms` (`p95=0.819 ms`, `p99=1.599 ms`); batch `2,799 bonds/s`; clean absent-data end-to-end runtime `16.98s` host / `19.03s` Docker (`< 180s` limit).
 
 ## Limitations
 
