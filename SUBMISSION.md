@@ -3,7 +3,7 @@
 - **Candidate Name:** Vedansh Sahay
 - **Institution & Roll Identifier:** VIT Chennai | 23BRS1088
 - **GitHub Repository Link:** https://github.com/XumoVoidHD/illiquid-bond-valuation
-- **Target Commit Hash:** `315a6a1252d337708061e47e0bfd2771ec031287`
+- **Target Commit Hash:** `62f047d39efca9906724297cc947fa5de3ae1d1a`
 
 ## 1. Problem Definition
 
@@ -38,13 +38,13 @@ Guardrail monotonicity holds with raw predictions and calibration state fixed. S
 
 Reference environment: Python 3.12, CPU, seed 42, decay 0.96; 24-month simulated history with 250 bonds, 60 issuers, 8,602 observed trades, and 3,152 unobserved truth rows. Train before March 2025; calibrate March–June; test July–December; stress begins October 3.
 
-Observed test (2,055): spread MAE 11.57bp, price MAE 0.427% par; weighted 90% coverage 89.1%, versus raw 78.4% and standard CQR 84.4%. Unobserved test (1,862): MAE 23.94bp / 0.774% par; weighted coverage 88.7%, versus raw 73.9% and standard 76.9%.
+Observed test (2,055): spread MAE 11.61bp, price MAE 0.427% par; weighted 90% coverage 89.0%, versus raw 78.0% and standard CQR 83.4%. Unobserved test (1,862): MAE 23.78bp / 0.774% par; weighted coverage 88.2%, versus raw 74.0% and standard CQR 76.3%.
 
-Neon reference latency: p50/p95/p99 0.650/0.819/1.599ms; batch 2,799 bonds/s. Final checks confirm complete execution below 180 seconds. The suite contains 150 automated tests. Measurements depend on hardware and contention.
+Reference latency: p50/p95/p99 0.666/0.950/2.063ms; batch 2,443 bonds/s. Final checks confirm complete execution below 180 seconds. The suite contains 164 automated tests. Measurements depend on hardware and contention.
 
 ## 7. Trade-Off Analysis & Scalability Limits
 
-Tree quantiles offer fast missing-data inference without deep sequence training. Synthetic benchmarks do not establish production accuracy. Weighted calibration adapts empirically without exchangeable guarantees under arbitrary drift; unobserved stress 90% coverage is only 80.1%.
+Tree quantiles offer fast missing-data inference without deep sequence training. Synthetic benchmarks do not establish production accuracy. Weighted calibration adapts empirically without exchangeable guarantees under arbitrary drift; unobserved stress 90% coverage is only 79.3%.
 
 At 10× data/QPS, Python DCF loops, peer aggregation, repeated calibration sorting, and single-thread training become bottlenecks. Proposed remedies are vectorized DCF, incremental peer/order-statistic caches, parallel training, and per-worker model replicas.
 

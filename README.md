@@ -52,7 +52,7 @@ make run DATA_DIR=/tmp/clean_data OUTPUT=/tmp/clean_out/report.json SEED=42
 # Optional explicit environment setup
 make setup
 
-# Run full automated pytest suite (150 tests; auto-creates .venv if missing)
+# Run full automated pytest suite (164 tests; auto-creates .venv if missing)
 make test
 # Or directly: .venv/bin/python -m pytest -q
 ```
@@ -77,14 +77,14 @@ docker run --rm --network none illiquid-bond-valuation make test
 ## Report & Measured Results (`seed=42`)
 
 Latest run writes [artifacts/benchmark_report.json](artifacts/benchmark_report.json):
-- **Observed Test (`n=2,055`):** `WeightedCQR` 90% PICP `89.1%` (Normal `90.0%`, Stress `88.3%`), spread MAE `11.57 bp`, clean-price MAE `0.427% par`, Winkler-90 `58.5 bp` (vs raw `78.4%` PICP / `69.5` Winkler).
-- **Unobserved & Cold-Start Test (`n=1,862`):** `WeightedCQR` 90% PICP `88.7%` (Cold-start `86.1%`, Normal `96.1%`, Stress `80.1%`), spread MAE `23.94 bp`, clean-price MAE `0.774% par`, Winkler-90 `137.4 bp`.
-- **Latency & Wall Time:** Single-bond e2e `p50=0.650 ms` (`p95=0.819 ms`, `p99=1.599 ms`); batch `2,799 bonds/s`; clean absent-data end-to-end runtime `16.98s` host / `19.03s` Docker (`< 180s` limit).
+- **Observed Test (`n=2,055`):** `WeightedCQR` 90% PICP `89.0%` (Normal `90.0%`, Stress `87.9%`), spread MAE `11.61 bp`, clean-price MAE `0.427% par`, Winkler-90 `58.9 bp` (vs raw `78.0%` PICP / `70.9` Winkler).
+- **Unobserved & Cold-Start Test (`n=1,862`):** `WeightedCQR` 90% PICP `88.2%` (Cold-start `85.9%`, Normal `95.8%`, Stress `79.3%`), spread MAE `23.78 bp`, clean-price MAE `0.774% par`, Winkler-90 `136.4 bp`.
+- **Latency & Wall Time:** Single-bond e2e `p50=0.666 ms` (`p95=0.950 ms`, `p99=2.063 ms`); batch `2,443 bonds/s`; end-to-end runtime `15.33s` (`< 180s` limit).
 
 ## Limitations
 
 - **Concurrency:** `QuantileSpreadModel.predict_single` reuses mutable per-instance LightGBM `SingleRowFast` native C-API buffers for sub-millisecond inference; a single fitted instance is **not thread-safe** for concurrent `predict_single` calls without external locking or per-worker instances.
-- **Empirical Calibration & Synthetic Provenance:** Default benchmark metrics use synthetic market-calibrated data; `WeightedCQR` adapts empirically via exponential decay and does not guarantee exact finite-sample coverage during abrupt structural breaks (`stress` unobserved P90 `80.1%`).
+- **Empirical Calibration & Synthetic Provenance:** Default benchmark metrics use synthetic market-calibrated data; `WeightedCQR` adapts empirically via exponential decay and does not guarantee exact finite-sample coverage during abrupt structural breaks (`stress` unobserved P90 `79.3%`).
 
 ## Export a Report
 

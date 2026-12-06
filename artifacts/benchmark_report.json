@@ -2,7 +2,7 @@
   "metadata": {
     "random_state": 42,
     "decay_gamma": 0.96,
-    "timestamp_utc": "2026-12-06T08:13:16.975627+00:00",
+    "timestamp_utc": "2026-12-06T08:24:58.620745+00:00",
     "split": {
       "min_date": "2024-01-02",
       "max_date": "2026-01-01",
@@ -2252,16 +2252,16 @@
   },
   "performance": {
     "benchmark_iters": 500,
-    "single_bond_p50_ms": 0.6659649999999999,
-    "single_bond_p95_ms": 0.95049695,
-    "single_bond_p99_ms": 2.063264409999999,
-    "single_bond_mean_ms": 0.7153813680000001,
+    "single_bond_p50_ms": 0.6719445,
+    "single_bond_p95_ms": 0.9756509999999995,
+    "single_bond_p99_ms": 1.5338201999999999,
+    "single_bond_mean_ms": 0.7164827440000001,
     "batch_eval_count": 2055,
-    "batch_total_seconds": 0.8413454340770841,
-    "batch_bonds_per_second": 2442.516375279599,
-    "model_predict_bonds_per_second": 14112.22737479262,
-    "feature_init_seconds": 0.27925742976367474,
-    "train_seconds": 9.785743082873523,
-    "end_to_end_seconds": 15.329718998167664
+    "batch_total_seconds": 0.7337707430124283,
+    "batch_bonds_per_second": 2800.602258361224,
+    "model_predict_bonds_per_second": 16201.043216198877,
+    "feature_init_seconds": 0.15280674304813147,
+    "train_seconds": 9.554128439165652,
+    "end_to_end_seconds": 14.801259208004922
   }
 }
