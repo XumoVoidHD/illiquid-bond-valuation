@@ -259,8 +259,11 @@ def _build_issuers(config: SimulationConfig, rng: random.Random) -> list[_Issuer
             issuer_ratings.append(rng.choice(SECTOR_RATING_POOL[sector]))
     rng.shuffle(issuer_ratings)
 
-    n_cold = max(1, round(len(selected_pairs) * config.cold_start_issuer_fraction))
-    cold_indices = set(rng.sample(range(len(selected_pairs)), n_cold))
+    if config.cold_start_issuer_fraction == 0.0:
+        n_cold = 0
+    else:
+        n_cold = min(len(selected_pairs), max(1, round(len(selected_pairs) * config.cold_start_issuer_fraction)))
+    cold_indices = set(rng.sample(range(len(selected_pairs)), n_cold)) if n_cold > 0 else set()
 
     for idx, ((sector, name), rating) in enumerate(zip(selected_pairs, issuer_ratings)):
         tier = RATING_TO_TIER[rating]
@@ -652,9 +655,29 @@ def _simulate_trades_and_ground_truth(
     return trades, ground_truth
 
 
+def _validate_simulation_config(cfg: SimulationConfig) -> None:
+    if cfg.months < 1:
+        raise ValueError(f"months must be >= 1, got {cfg.months}")
+    if cfg.num_issuers < 1:
+        raise ValueError(f"num_issuers must be >= 1, got {cfg.num_issuers}")
+    if cfg.num_bonds < cfg.num_issuers:
+        raise ValueError(f"num_bonds ({cfg.num_bonds}) must be >= num_issuers ({cfg.num_issuers})")
+    if not math.isfinite(cfg.cold_start_issuer_fraction) or not (0.0 <= cfg.cold_start_issuer_fraction <= 1.0):
+        raise ValueError(
+            f"cold_start_issuer_fraction must be in [0, 1], got {cfg.cold_start_issuer_fraction!r}"
+        )
+    if cfg.regime_shift_trading_days < 0:
+        raise ValueError(f"regime_shift_trading_days must be >= 0, got {cfg.regime_shift_trading_days}")
+    if cfg.ground_truth_samples_per_bond < 0:
+        raise ValueError(
+            f"ground_truth_samples_per_bond must be >= 0, got {cfg.ground_truth_samples_per_bond}"
+        )
+
+
 def simulate_bond_market(config: SimulationConfig | None = None) -> BondDataset:
     """Generate a deterministic, market-calibrated Indian corporate bond dataset."""
     cfg = config or SimulationConfig()
+    _validate_simulation_config(cfg)
     rng = random.Random(cfg.seed)
 
     trading_dates = _generate_trading_dates(cfg.start_date, cfg.months)

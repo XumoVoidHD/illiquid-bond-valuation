@@ -26,9 +26,19 @@ _DATE_FORMATS: tuple[str, ...] = (
     "%m/%d/%Y",
 )
 
-_RATING_PATTERN = re.compile(r"(AAA|AA\+|AA-|AA|A\+|A-|A|BBB\+|BBB-|BBB)")
+_RATING_PATTERN = re.compile(
+    r"(?<![A-Z0-9])(AAA|AA\+|AA-|AA|A\+|A-|A|BBB\+|BBB-|BBB)(?![A-Z0-9])"
+)
 _COUPON_PATTERN = re.compile(r"(\d+(?:\.\d+)?)\s*%")
 _TENOR_STR_PATTERN = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([ymdwYMDW]?)\s*$")
+_SECTOR_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("PSU", re.compile(r"\b(?:psu|public\s+sector|govt|government|ntpc|power\s+grid|pfc|rec|irfc|nhpc|gail|hudco)\b")),
+    ("Banking", re.compile(r"\b(?:bank|banking|sbi|hdfc\s+bank|icici\s+bank|axis\s+bank|kotak)\b")),
+    ("NBFC", re.compile(r"\b(?:nbfc|housing\s+finance|finserv|bajaj\s+finance|shriram|cholamandalam|muthoot|financial\s+services)\b")),
+    ("Infrastructure", re.compile(r"\b(?:infra|infrastructure|highway|road|port|ports|airport|power|energy|toll|l&t|larsen)\b")),
+    ("Telecom", re.compile(r"\b(?:telecom|telecommunications|airtel|jio|vodafone|indus\s+towers|communication|communications)\b")),
+    ("Manufacturing", re.compile(r"\b(?:manufacturing|manufactur\w*|steel|cement|auto|automotive|chem\w*|pharma\w*|metal\w*|industrial|reliance|tata\s+steel)\b")),
+)
 
 
 def normalize_header(col: str) -> str:
@@ -122,21 +132,15 @@ def normalize_rating(raw_rating: Optional[str], default: str = "AA") -> str:
 
 def normalize_sector(raw_sector: Optional[str], issuer_hint: str = "", default: str = "Manufacturing") -> str:
     """Map raw industry/sector text to one of VALID_SECTORS."""
+    if raw_sector:
+        stripped = raw_sector.strip()
+        for valid in VALID_SECTORS:
+            if stripped.lower() == valid.lower():
+                return valid
     text = f"{raw_sector or ''} {issuer_hint}".lower()
-    if any(k in text for k in ("psu", "public sector", "govt", "government", "ntpc", "power grid", "pfc", "rec", "irfc", "nhpc", "gail", "hudco")):
-        return "PSU"
-    if any(k in text for k in ("bank", "sbi", "hdfc bank", "icici bank", "axis bank", "kotak")):
-        return "Banking"
-    if any(k in text for k in ("nbfc", "housing finance", "finserv", "bajaj finance", "shriram", "cholamandalam", "muthoot", "financial services")):
-        return "NBFC"
-    if any(k in text for k in ("infra", "highway", "road", "port", "airport", "power", "energy", "toll", "l&t", "larsen")):
-        return "Infrastructure"
-    if any(k in text for k in ("telecom", "airtel", "jio", "vodafone", "indus towers", "communication")):
-        return "Telecom"
-    if any(k in text for k in ("manufact", "steel", "cement", "auto", "chem", "pharma", "metal", "industrial", "reliance", "tata steel")):
-        return "Manufacturing"
-    if raw_sector and raw_sector.strip() in VALID_SECTORS:
-        return raw_sector.strip()
+    for sector, pattern in _SECTOR_PATTERNS:
+        if pattern.search(text):
+            return sector
     return default
 
 
@@ -145,11 +149,15 @@ def normalize_day_count(raw_day_count: Optional[str], default: str = "ACT/365") 
     if not raw_day_count:
         return default
     upper = raw_day_count.strip().upper().replace("ACTUAL", "ACT")
+    if upper in ("30E/360", "30E/360 ISDA", "EUROBOND 30/360"):
+        raise ValueError(
+            f"Unsupported day-count convention {raw_day_count!r}: European 30E/360 differs from US/ISDA 30/360"
+        )
     if upper in ("ACT/ACT", "ACT/ACT ISDA", "ACT/ACT ICMA"):
         return "ACT/ACT"
     if upper in ("ACT/365", "ACT/365F", "ACT/365 FIXED"):
         return "ACT/365"
-    if upper in ("30/360", "30E/360", "30/360 US", "30/360 ISDA"):
+    if upper in ("30/360", "30/360 US", "30/360 ISDA"):
         return "30/360"
     if upper in VALID_DAY_COUNTS:
         return upper

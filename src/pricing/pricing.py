@@ -68,28 +68,51 @@ def interpolate_curve(curve_points: Sequence[tuple[float, float]] | Mapping[floa
 
     Tenors outside [min_pillar, max_pillar] are flat-clamped to the boundary pillar yields.
     """
-    items = sorted(curve_points.items() if isinstance(curve_points, Mapping) else curve_points)
+    tenor_f = float(tenor)
+    if not math.isfinite(tenor_f):
+        raise ValueError(f"tenor must be finite, got {tenor!r}")
+
+    raw_items = curve_points.items() if isinstance(curve_points, Mapping) else curve_points
+    items: list[tuple[float, float]] = []
+    for raw_t, raw_y in raw_items:
+        t_f = float(raw_t)
+        y_f = float(raw_y)
+        if not math.isfinite(t_f) or t_f <= 0.0:
+            raise ValueError(f"Curve pillar tenor must be finite and > 0, got {raw_t!r}")
+        if not math.isfinite(y_f):
+            raise ValueError(f"Curve pillar yield must be finite, got {raw_y!r}")
+        items.append((t_f, y_f))
+
     if not items:
         raise ValueError("Cannot interpolate an empty yield curve")
-    if tenor <= items[0][0]:
+    items.sort(key=lambda pair: pair[0])
+    for (t1, _), (t2, _) in zip(items, items[1:]):
+        if t2 == t1:
+            raise ValueError(f"Duplicate tenor pillar {t1!r} in yield curve")
+
+    if tenor_f <= items[0][0]:
         return float(items[0][1])
-    if tenor >= items[-1][0]:
+    if tenor_f >= items[-1][0]:
         return float(items[-1][1])
 
     for (t1, y1_pct), (t2, y2_pct) in zip(items, items[1:]):
-        if t1 <= tenor <= t2:
-            if t2 == t1 or tenor == t1:
+        if t1 <= tenor_f <= t2:
+            if tenor_f == t1:
                 return float(y1_pct)
-            if tenor == t2:
+            if tenor_f == t2:
                 return float(y2_pct)
             y1 = y1_pct / 100.0
             y2 = y2_pct / 100.0
-            p1 = math.exp(-y1 * t1)
-            p2 = math.exp(-y2 * t2)
-            fwd = math.log(p1 / p2) / (t2 - t1)
-            p_t = p1 * math.exp(-fwd * (tenor - t1))
-            y_t = -math.log(p_t) / tenor
-            return max(0.0, y_t * 100.0)
+            # Equivalent to piecewise constant forward rate on discount factors P(t)=exp(-y*t)
+            # computed directly in log-discount space to prevent exp() overflow/underflow.
+            fwd = (y2 * t2 - y1 * t1) / (t2 - t1)
+            y_t = (y1 * t1 + fwd * (tenor_f - t1)) / tenor_f
+            y_pct = y_t * 100.0
+            if not math.isfinite(y_pct):
+                raise ValueError(f"Non-finite interpolated yield at tenor={tenor_f}")
+            if y1_pct >= 0.0 and y2_pct >= 0.0:
+                return max(0.0, y_pct)
+            return y_pct
     return float(items[-1][1])
 
 
@@ -148,6 +171,7 @@ class _BondScheduleParams:
     num_remaining: int
     w: float
     c: float
+    first_c: float
     ai: float
 
 
@@ -160,12 +184,19 @@ def _bond_schedule_params(
     day_count: str,
 ) -> _BondScheduleParams:
     """Validate bond schedule inputs and precompute period weights and accrued interest."""
+    if issue_date >= maturity_date:
+        raise ValueError(f"issue_date ({issue_date}) must be < maturity_date ({maturity_date})")
+    if settle_date < issue_date:
+        raise ValueError(f"settle_date ({settle_date}) must be >= issue_date ({issue_date})")
     if settle_date >= maturity_date:
         raise ValueError(f"settle_date ({settle_date}) must be < maturity_date ({maturity_date})")
     if coupon_freq not in VALID_COUPON_FREQS:
         raise ValueError(f"Invalid coupon_freq {coupon_freq!r}")
+    cpn_f = float(coupon_pct)
+    if not math.isfinite(cpn_f) or cpn_f < 0.0:
+        raise ValueError(f"coupon_pct must be finite and >= 0, got {coupon_pct!r}")
 
-    if coupon_freq == 0 or coupon_pct == 0.0:
+    if coupon_freq == 0 or cpn_f == 0.0:
         tau = max(year_fraction(settle_date, maturity_date, day_count), 1e-6)
         return _BondScheduleParams(
             is_zero=True,
@@ -173,6 +204,7 @@ def _bond_schedule_params(
             num_remaining=0,
             w=0.0,
             c=0.0,
+            first_c=0.0,
             ai=0.0,
         )
 
@@ -183,14 +215,23 @@ def _bond_schedule_params(
         coupon_freq=coupon_freq,
     )
     w = _period_weight(settle_date, prev_cpn, next_cpn, day_count)
-    c = coupon_pct / coupon_freq
-    ai = c * (1.0 - w)
+    c = cpn_f / coupon_freq
+    if prev_cpn < issue_date:
+        # Short first coupon stub: accrual starts at issue_date and first coupon is pro-rated
+        # over [issue_date, next_cpn] relative to the notional regular period [prev_cpn, next_cpn].
+        w_issue = _period_weight(issue_date, prev_cpn, next_cpn, day_count)
+        first_c = c * w_issue
+        ai = c * max(0.0, w_issue - w)
+    else:
+        first_c = c
+        ai = c * (1.0 - w)
     return _BondScheduleParams(
         is_zero=False,
         tau=0.0,
         num_remaining=num_remaining,
         w=w,
         c=c,
+        first_c=first_c,
         ai=ai,
     )
 
@@ -232,7 +273,8 @@ def _price_from_schedule(
 
         dp = 0.0
         for k in range(params.num_remaining):
-            dp += params.c / (base ** (k + params.w))
+            cpn_k = params.first_c if k == 0 else params.c
+            dp += cpn_k / (base ** (k + params.w))
         dp += 100.0 / (base ** (params.num_remaining - 1 + params.w))
         clean = dp - params.ai
     except (OverflowError, ZeroDivisionError) as exc:
@@ -277,7 +319,8 @@ def _price_and_sensitivities_from_schedule(
         last_idx = params.num_remaining - 1
         for k in range(params.num_remaining):
             p_k = k + params.w
-            cf_k = params.c + (100.0 if k == last_idx else 0.0)
+            cpn_k = params.first_c if k == 0 else params.c
+            cf_k = cpn_k + (100.0 if k == last_idx else 0.0)
             pv_k = cf_k / (base ** p_k)
             dp += pv_k
             weighted_t += (p_k / m) * pv_k
@@ -380,6 +423,8 @@ def yield_from_clean_price(
     """Solve yield-to-maturity (pct) from clean price (% of par, per 100 face value) using bisection."""
     if not math.isfinite(clean_price) or clean_price <= 0:
         raise ValueError(f"clean_price must be finite and positive, got {clean_price}")
+    if not math.isfinite(tol) or tol <= 0.0:
+        raise ValueError(f"tol must be finite and positive, got {tol!r}")
 
     low = -5.0
     high = 60.0
@@ -400,10 +445,18 @@ def yield_from_clean_price(
 
     f_low = residual(low)
     f_high = residual(high)
-    if f_low <= 0.0:
+    if abs(f_low) <= 1e-9:
         return low
-    if f_high >= 0.0:
+    if abs(f_high) <= 1e-9:
         return high
+    if f_low < 0.0:
+        raise ValueError(
+            f"clean_price ({clean_price}) implies yield below solvable bracket [{low}%, {high}%]"
+        )
+    if f_high > 0.0:
+        raise ValueError(
+            f"clean_price ({clean_price}) implies yield above solvable bracket [{low}%, {high}%]"
+        )
 
     for _ in range(80):
         mid = 0.5 * (low + high)
@@ -602,21 +655,38 @@ def price_spread_distribution(
     )
 
     qs = list(spread_map.keys())
-    median_q = min(qs, key=lambda k: abs(k - 0.5))
-    if abs(median_q - 0.5) > 1e-9:
+    nearest_half = min(qs, key=lambda k: abs(k - 0.5))
+    has_exact_median = abs(nearest_half - 0.5) <= 1e-9
+    if has_exact_median:
+        median_q: float | None = nearest_half
+        median_spread_bps = spread_map[nearest_half]
+    elif len(qs) % 2 == 1:
         median_q = qs[len(qs) // 2]
+        median_spread_bps = spread_map[median_q]
+    else:
+        median_q = None
+        mid_hi = len(qs) // 2
+        median_spread_bps = 0.5 * (spread_map[qs[mid_hi - 1]] + spread_map[qs[mid_hi]])
 
     yield_map: dict[float, float] = {}
     clean_at_spread_q: dict[float, float] = {}
     dirty_at_spread_q: dict[float, float] = {}
     clean_inv_pairs: list[tuple[float, float]] = []
     dirty_inv_pairs: list[tuple[float, float]] = []
+    seen_inv_qs: set[float] = set()
 
     median_sens: tuple[float, float, float, float, float, float, float] | None = None
     for q, spread_bps in spread_map.items():
+        inv_q = round(1.0 - q, 6)
+        if inv_q in seen_inv_qs:
+            raise ValueError(
+                f"Spread quantile keys collide after complement rounding to 6 decimals (inv_q={inv_q})"
+            )
+        seen_inv_qs.add(inv_q)
+
         ytm_pct = benchmark_yield_pct + spread_bps / 100.0
         yield_map[q] = ytm_pct
-        if q == median_q:
+        if median_q is not None and q == median_q:
             median_sens = _price_and_sensitivities_from_schedule(
                 params,
                 bond.coupon_freq,
@@ -628,11 +698,17 @@ def price_spread_distribution(
             dp, clean_px = _price_from_schedule(params, bond.coupon_freq, ytm_pct)
         dirty_at_spread_q[q] = dp
         clean_at_spread_q[q] = clean_px
-        inv_q = round(1.0 - q, 6)
         dirty_inv_pairs.append((inv_q, dp))
         clean_inv_pairs.append((inv_q, clean_px))
 
-    assert median_sens is not None
+    median_yield_pct = benchmark_yield_pct + median_spread_bps / 100.0
+    if median_sens is None:
+        median_sens = _price_and_sensitivities_from_schedule(
+            params,
+            bond.coupon_freq,
+            median_yield_pct,
+            face_value=bond.face_value,
+        )
     med_dp, med_clean, ai, d_mac, d_mod, conv, dv01_val = median_sens
 
     dirty_inv_pairs.sort(key=lambda item: item[0])
@@ -649,8 +725,8 @@ def price_spread_distribution(
         dirty_price_quantiles=dict(dirty_inv_pairs),
         clean_price_at_spread_quantile=clean_at_spread_q,
         dirty_price_at_spread_quantile=dirty_at_spread_q,
-        median_spread_bps=spread_map[median_q],
-        median_yield_pct=yield_map[median_q],
+        median_spread_bps=median_spread_bps,
+        median_yield_pct=median_yield_pct,
         median_clean_price=med_clean,
         median_dirty_price=med_dp,
         macaulay_duration=d_mac,

@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 from dataclasses import replace
 from datetime import date, timedelta
+import math
 from pathlib import Path
 import re
 from typing import Iterable, Optional
@@ -27,8 +28,9 @@ from src.data.adapters.common import (
 from src.pricing.pricing import add_months, clean_price_from_yield, yield_from_clean_price
 from src.data.schema import BondMasterRecord, BondTradeRecord, read_bond_master_csv
 
-_FILENAME_DDMMYYYY = re.compile(r"(\d{2})(\d{2})(\d{4})")
-_FILENAME_YYYYMMDD = re.compile(r"(\d{4})[-_]?(\d{2})[-_]?(\d{2})")
+_FILENAME_YYYYMMDD_SEP = re.compile(r"(?<!\d)(\d{4})[-_](\d{2})[-_](\d{2})(?!\d)")
+_FILENAME_DDMMYYYY_SEP = re.compile(r"(?<!\d)(\d{2})[-_](\d{2})[-_](\d{4})(?!\d)")
+_FILENAME_8DIGIT = re.compile(r"(?<!\d)(\d{8})(?!\d)")
 
 _ISIN_ALIASES = ("isin", "isin_no", "isin_code", "security_isin")
 _ISSUER_ALIASES = ("issuer", "issuer_name", "company", "company_name", "name_of_issuer")
@@ -84,20 +86,32 @@ _VOL_RAW_ALIASES = ("trade_value", "traded_value", "value", "volume", "notional"
 
 def _infer_date_from_filename(path: Path) -> Optional[date]:
     name = path.stem
-    m_ymd = _FILENAME_YYYYMMDD.search(name)
-    if m_ymd:
-        y, m, d = int(m_ymd.group(1)), int(m_ymd.group(2)), int(m_ymd.group(3))
-        try:
-            return date(y, m, d)
-        except ValueError:
-            pass
-    m_dmy = _FILENAME_DDMMYYYY.search(name)
-    if m_dmy:
-        d, m, y = int(m_dmy.group(1)), int(m_dmy.group(2)), int(m_dmy.group(3))
-        try:
-            return date(y, m, d)
-        except ValueError:
-            pass
+    for pattern, is_ymd in ((_FILENAME_YYYYMMDD_SEP, True), (_FILENAME_DDMMYYYY_SEP, False)):
+        for match in pattern.finditer(name):
+            g1, g2, g3 = int(match.group(1)), int(match.group(2)), int(match.group(3))
+            y, m, d = (g1, g2, g3) if is_ymd else (g3, g2, g1)
+            if 1990 <= y <= 2100:
+                try:
+                    return date(y, m, d)
+                except ValueError:
+                    pass
+
+    for match in _FILENAME_8DIGIT.finditer(name):
+        token = match.group(1)
+        # Try YYYYMMDD first if leading 4 digits are a plausible calendar year
+        y1, m1, d1 = int(token[:4]), int(token[4:6]), int(token[6:8])
+        if 1990 <= y1 <= 2100:
+            try:
+                return date(y1, m1, d1)
+            except ValueError:
+                pass
+        # Otherwise try DDMMYYYY
+        d2, m2, y2 = int(token[:2]), int(token[2:4]), int(token[4:8])
+        if 1990 <= y2 <= 2100:
+            try:
+                return date(y2, m2, d2)
+            except ValueError:
+                pass
     return None
 
 
@@ -114,15 +128,19 @@ def _extract_issuer(raw_issuer: Optional[str], description: str, isin: str) -> s
 
 
 def _normalize_price_per_100(raw_price: Optional[float], reported_fv: Optional[float]) -> Optional[float]:
-    if raw_price is None:
-        return None
-    if raw_price <= 0:
+    if raw_price is None or not math.isfinite(raw_price) or raw_price <= 0:
         return None
     # Prices per 100 par typically sit in 30..200; if quoted against 1000/100000 par, scale cleanly
-    if reported_fv and reported_fv > 200 and raw_price > 300:
+    if reported_fv is not None and math.isfinite(reported_fv) and reported_fv > 200 and raw_price > 200:
         return round((raw_price / reported_fv) * 100.0, 4)
     if raw_price > 500:
-        scale = 10 ** (len(str(int(raw_price))) - 2)
+        log_val = math.log10(raw_price)
+        power = round(log_val)
+        if abs(log_val - power) > 0.35:
+            raise ValueError(
+                f"Ambiguous bond quote price {raw_price} without face_value; provide face_value to scale to per-100 par"
+            )
+        scale = 10 ** (power - 2)
         return round(raw_price / scale, 4)
     return round(raw_price, 4)
 

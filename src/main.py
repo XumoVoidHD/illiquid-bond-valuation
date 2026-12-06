@@ -63,11 +63,18 @@ def main(argv: list[str] | None = None) -> int:
         data_dir / "bond_master.csv",
         data_dir / "bond_trades.csv",
     )
-    if args.simulate or not all(path.exists() for path in required_files):
+    existing_files = [path for path in required_files if path.exists()]
+    if args.simulate or not existing_files:
         cfg = SimulationConfig(seed=args.seed)
         dataset, _ = run_simulation_pipeline(output_dir=data_dir, config=cfg, print_report=False)
-    else:
+    elif len(existing_files) == len(required_files):
         dataset = load_dataset(input_dir=data_dir, print_report=False)
+    else:
+        missing = [path.name for path in required_files if not path.exists()]
+        raise FileNotFoundError(
+            f"Incomplete dataset directory {data_dir}: missing {', '.join(missing)}. "
+            "Pass --simulate to overwrite with simulated data."
+        )
 
     report = run_walk_forward_benchmark(
         dataset=dataset,

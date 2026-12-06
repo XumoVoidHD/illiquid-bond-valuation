@@ -44,10 +44,32 @@ class QuantileSpreadModel:
         spread_floor_bps: float = SPREAD_FLOOR_BPS,
     ) -> None:
         ordered_q = tuple(sorted(float(q) for q in quantiles))
-        if not ordered_q or any(not (0.0 < q < 1.0) for q in ordered_q):
-            raise ValueError(f"quantiles must be non-empty in (0, 1), got {quantiles!r}")
+        if not ordered_q or any(not math.isfinite(q) or not (0.0 < q < 1.0) for q in ordered_q):
+            raise ValueError(f"quantiles must be non-empty finite values in (0, 1), got {quantiles!r}")
+        if len(set(ordered_q)) != len(ordered_q):
+            raise ValueError(f"quantiles must be strictly unique, got {quantiles!r}")
         if not math.isfinite(spread_floor_bps) or spread_floor_bps <= 1.0:
             raise ValueError(f"spread_floor_bps must be finite and > 1.0, got {spread_floor_bps}")
+        if int(n_estimators) <= 0:
+            raise ValueError(f"n_estimators must be > 0, got {n_estimators!r}")
+        if not math.isfinite(learning_rate) or learning_rate <= 0.0:
+            raise ValueError(f"learning_rate must be finite and > 0, got {learning_rate!r}")
+        if int(num_leaves) < 2:
+            raise ValueError(f"num_leaves must be >= 2, got {num_leaves!r}")
+        if int(min_child_samples) <= 0:
+            raise ValueError(f"min_child_samples must be > 0, got {min_child_samples!r}")
+        if not math.isfinite(subsample) or not (0.0 < subsample <= 1.0):
+            raise ValueError(f"subsample must be in (0, 1], got {subsample!r}")
+        if not math.isfinite(colsample_bytree) or not (0.0 < colsample_bytree <= 1.0):
+            raise ValueError(f"colsample_bytree must be in (0, 1], got {colsample_bytree!r}")
+        if not math.isfinite(reg_alpha) or reg_alpha < 0.0:
+            raise ValueError(f"reg_alpha must be finite and >= 0, got {reg_alpha!r}")
+        if not math.isfinite(reg_lambda) or reg_lambda < 0.0:
+            raise ValueError(f"reg_lambda must be finite and >= 0, got {reg_lambda!r}")
+        if not math.isfinite(cold_start_aug_fraction) or cold_start_aug_fraction < 0.0:
+            raise ValueError(
+                f"cold_start_aug_fraction must be finite and >= 0, got {cold_start_aug_fraction!r}"
+            )
 
         self.quantiles: tuple[float, ...] = ordered_q
         self.random_state = int(random_state)
@@ -162,6 +184,8 @@ class QuantileSpreadModel:
         if not isinstance(X, pd.DataFrame):
             raise TypeError("QuantileSpreadModel.fit expects a pandas DataFrame for X")
         y_arr = np.asarray(y_spread_bps, dtype=np.float64)
+        if y_arr.ndim != 1:
+            raise ValueError(f"y_spread_bps must be 1D, got shape {y_arr.shape}")
         if len(X) == 0 or len(X) != len(y_arr):
             raise ValueError(f"Mismatched or empty inputs: X={len(X)}, y={len(y_arr)}")
         if not np.all(np.isfinite(y_arr)):
@@ -247,6 +271,10 @@ class QuantileSpreadModel:
                 anchors = X[ANCHOR_COLUMN].to_numpy(dtype=np.float64)
             elif anchor_bps is not None:
                 anchors = np.asarray(anchor_bps, dtype=np.float64)
+                if anchors.ndim != 1 or anchors.shape[0] != X_mat.shape[0]:
+                    raise ValueError(
+                        f"anchor_bps must be 1D of length {X_mat.shape[0]}, got shape {anchors.shape}"
+                    )
             else:
                 anchors = np.full(len(X_mat), self.default_anchor_bps_, dtype=np.float64)
         else:
@@ -259,6 +287,10 @@ class QuantileSpreadModel:
                 )
             if anchor_bps is not None:
                 anchors = np.asarray(anchor_bps, dtype=np.float64)
+                if anchors.ndim != 1 or anchors.shape[0] != X_mat.shape[0]:
+                    raise ValueError(
+                        f"anchor_bps must be 1D of length {X_mat.shape[0]}, got shape {anchors.shape}"
+                    )
             elif self.anchor_index_ is not None:
                 anchors = X_mat[:, self.anchor_index_]
             else:

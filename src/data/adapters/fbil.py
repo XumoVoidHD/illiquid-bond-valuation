@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 from datetime import date
 from pathlib import Path
+import re
 from typing import Iterable
 
 from src.data.adapters.common import (
@@ -37,8 +38,8 @@ def _try_parse_tenor_column(header_name: str) -> float | None:
     lower = cleaned.lower()
     if lower in {a.lower() for a in _DATE_ALIASES} or lower in {"curve_type", "currency", "source"}:
         return None
-    # Strip trailing % or "par yield" wrappers if present
-    cleaned = cleaned.replace("(%)", "").replace("Par Yield", "").replace("Yield", "").strip()
+    # Strip trailing % or "par yield"/"yield" wrappers case-insensitively
+    cleaned = re.sub(r"(?i)\(\s*%\s*\)|\bpar\s+yield\b|\byield\b", "", cleaned).strip()
     try:
         tenor = parse_tenor_years(cleaned)
         if 0.05 <= tenor <= 40.0:

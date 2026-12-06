@@ -71,6 +71,19 @@ def compute_temporal_split_dates(
     )
 
 
+def _validate_matching_1d(*named_arrays: tuple[str, np.ndarray]) -> None:
+    expected_len: int | None = None
+    for name, arr in named_arrays:
+        if arr.ndim != 1:
+            raise ValueError(f"{name} must be 1D, got shape {arr.shape}")
+        if expected_len is None:
+            expected_len = arr.shape[0]
+        elif arr.shape[0] != expected_len:
+            raise ValueError(
+                f"Mismatched 1D lengths: {name} has length {arr.shape[0]}, expected {expected_len}"
+            )
+
+
 def compute_picp(
     y_true: np.ndarray,
     lower: np.ndarray,
@@ -80,6 +93,7 @@ def compute_picp(
     y = np.asarray(y_true, dtype=np.float64)
     lo = np.asarray(lower, dtype=np.float64)
     hi = np.asarray(upper, dtype=np.float64)
+    _validate_matching_1d(("y_true", y), ("lower", lo), ("upper", hi))
     if y.size == 0:
         return float("nan")
     return float(np.mean((y >= lo) & (y <= hi)))
@@ -89,6 +103,7 @@ def compute_sharpness(lower: np.ndarray, upper: np.ndarray) -> float:
     """Mean prediction interval width (upper - lower)."""
     lo = np.asarray(lower, dtype=np.float64)
     hi = np.asarray(upper, dtype=np.float64)
+    _validate_matching_1d(("lower", lo), ("upper", hi))
     if lo.size == 0:
         return float("nan")
     return float(np.mean(hi - lo))
@@ -106,6 +121,7 @@ def compute_winkler_score(
     y = np.asarray(y_true, dtype=np.float64)
     lo = np.asarray(lower, dtype=np.float64)
     hi = np.asarray(upper, dtype=np.float64)
+    _validate_matching_1d(("y_true", y), ("lower", lo), ("upper", hi))
     if y.size == 0:
         return float("nan")
     width = hi - lo
@@ -123,6 +139,7 @@ def compute_pinball_loss(
         raise ValueError(f"quantile must lie in (0, 1), got {quantile}")
     y = np.asarray(y_true, dtype=np.float64)
     pred = np.asarray(y_pred_q, dtype=np.float64)
+    _validate_matching_1d(("y_true", y), ("y_pred_q", pred))
     if y.size == 0:
         return float("nan")
     diff = y - pred
@@ -133,6 +150,7 @@ def compute_point_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict[str, f
     """Compute MAE, RMSE, and mean signed bias (pred - true)."""
     y = np.asarray(y_true, dtype=np.float64)
     p = np.asarray(y_pred, dtype=np.float64)
+    _validate_matching_1d(("y_true", y), ("y_pred", p))
     if y.size == 0:
         return {"mae": float("nan"), "rmse": float("nan"), "bias": float("nan")}
     err = p - y
@@ -154,7 +172,13 @@ def evaluate_predictions(
     y_p = np.asarray(y_price, dtype=np.float64)
     sq = np.asarray(pred_spread_q, dtype=np.float64)
     pq = np.asarray(pred_price_q, dtype=np.float64)
+    _validate_matching_1d(("y_spread", y_s), ("y_price", y_p))
     n = int(y_s.size)
+    expected_q_shape = (n, len(QUANTILES))
+    if sq.shape != expected_q_shape:
+        raise ValueError(f"pred_spread_q must have shape {expected_q_shape}, got {sq.shape}")
+    if pq.shape != expected_q_shape:
+        raise ValueError(f"pred_price_q must have shape {expected_q_shape}, got {pq.shape}")
     if n == 0:
         return {"count": 0}
 

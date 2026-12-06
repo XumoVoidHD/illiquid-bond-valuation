@@ -15,6 +15,7 @@ from src.data.schema import (
     VALID_DAY_COUNTS,
     VALID_RATINGS,
     VALID_SECTORS,
+    VALID_SENIORITIES,
     BondDataset,
     BondMasterRecord,
     BondTradeRecord,
@@ -138,7 +139,16 @@ def compute_peer_sparsity(fallback_level: int, peer_count: int) -> float:
 
 
 def normalize_trade_record(trade: BondTradeRecord, bond: BondMasterRecord) -> BondTradeRecord:
-    """Derive missing clean_price or yield_pct from bond terms; reject trades missing both."""
+    """Derive missing clean_price or yield_pct from bond terms; reject invalid/incomplete trades."""
+    if trade.trade_date < bond.issue_date or trade.trade_date >= bond.maturity_date:
+        raise ValueError(
+            f"Observed trade ({trade.trade_date}, {trade.isin}) outside bond life "
+            f"[{bond.issue_date}, {bond.maturity_date})"
+        )
+    if not math.isfinite(float(trade.trade_volume_cr)) or float(trade.trade_volume_cr) <= 0.0:
+        raise ValueError(
+            f"Observed trade ({trade.trade_date}, {trade.isin}) has invalid trade_volume_cr={trade.trade_volume_cr!r}"
+        )
     has_price = trade.clean_price is not None
     has_yield = trade.yield_pct is not None
     if not has_price and not has_yield:
@@ -146,9 +156,9 @@ def normalize_trade_record(trade: BondTradeRecord, bond: BondMasterRecord) -> Bo
             f"Observed trade ({trade.trade_date}, {trade.isin}) is missing both "
             "clean_price and yield_pct; at least one must be provided"
         )
-    if has_price and not math.isfinite(float(trade.clean_price)):  # type: ignore[arg-type]
+    if has_price and (not math.isfinite(float(trade.clean_price)) or float(trade.clean_price) <= 0.0):  # type: ignore[arg-type]
         raise ValueError(
-            f"Observed trade ({trade.trade_date}, {trade.isin}) has non-finite clean_price={trade.clean_price!r}"
+            f"Observed trade ({trade.trade_date}, {trade.isin}) has invalid clean_price={trade.clean_price!r}"
         )
     if has_yield and not math.isfinite(float(trade.yield_pct)):  # type: ignore[arg-type]
         raise ValueError(
@@ -480,6 +490,16 @@ class FeatureEngine:
                 continue
             if trade.yield_pct is None and trade.clean_price is None:
                 continue
+            if trade.trade_date < bond.issue_date or trade.trade_date >= bond.maturity_date:
+                raise ValueError(
+                    f"Trade ({trade.trade_date}, {trade.isin}) outside bond life "
+                    f"[{bond.issue_date}, {bond.maturity_date})"
+                )
+            vol_cr = float(trade.trade_volume_cr)
+            if not math.isfinite(vol_cr) or vol_cr <= 0.0:
+                raise ValueError(
+                    f"Trade ({trade.trade_date}, {trade.isin}) has invalid trade_volume_cr={trade.trade_volume_cr!r}"
+                )
 
             trade_ord = trade.trade_date.toordinal()
             curve = self._get_curve_by_ord(trade_ord)
@@ -488,7 +508,16 @@ class FeatureEngine:
 
             if trade.yield_pct is not None:
                 ytm_pct = float(trade.yield_pct)
+                if not math.isfinite(ytm_pct):
+                    raise ValueError(
+                        f"Trade ({trade.trade_date}, {trade.isin}) has non-finite yield_pct={trade.yield_pct!r}"
+                    )
             else:
+                clean_px_val = float(trade.clean_price)  # type: ignore[arg-type]
+                if not math.isfinite(clean_px_val) or clean_px_val <= 0.0:
+                    raise ValueError(
+                        f"Trade ({trade.trade_date}, {trade.isin}) has invalid clean_price={trade.clean_price!r}"
+                    )
                 ytm_pct = yield_from_clean_price(
                     settle_date=trade.trade_date,
                     issue_date=bond.issue_date,
@@ -496,11 +525,14 @@ class FeatureEngine:
                     coupon_pct=bond.coupon_pct,
                     coupon_freq=bond.coupon_freq,
                     day_count=bond.day_count,
-                    clean_price=float(trade.clean_price),
+                    clean_price=clean_px_val,
                 )
 
             spread_bps = (ytm_pct - bench_y) * 100.0
-            vol_cr = float(trade.trade_volume_cr)
+            if not math.isfinite(spread_bps):
+                raise ValueError(
+                    f"Trade ({trade.trade_date}, {trade.isin}) produced non-finite spread_bps={spread_bps!r}"
+                )
             isin_id = self._isin_to_id[bond.isin]
             issuer_id = self._issuer_to_id[bond.issuer]
             t_bucket = tenor_bucket(rem_years)
@@ -581,9 +613,10 @@ class FeatureEngine:
             half_life_days=5.0,
         )
 
-        # Tier-balanced market spread over recent 7d vs prior [eval_ord-28, eval_ord-7)
+        # Matched-tier spread trend over recent 7d vs prior [eval_ord-28, eval_ord-7)
+        # Comparing only tiers observed in BOTH windows prevents rating mix-shift artifacts.
         recent_vals: list[float] = []
-        prior_vals: list[float] = []
+        tier_diffs: list[float] = []
         for tier in ("AAA", "AA", "A", "BBB"):
             t_idx = self._idx_by_tier.get(tier, self._empty_idx)
             if t_idx.ordinals.size == 0:
@@ -591,10 +624,14 @@ class FeatureEngine:
             t_hi = int(t_idx.ordinals.searchsorted(eval_ord, side="left"))
             t_7 = int(t_idx.ordinals.searchsorted(eval_ord - 7, side="left"))
             t_28 = int(t_idx.ordinals.searchsorted(eval_ord - 28, side="left"))
-            if t_hi > t_7:
-                recent_vals.append(float(t_idx.spreads[t_7:t_hi].mean()))
-            if t_7 > t_28:
-                prior_vals.append(float(t_idx.spreads[t_28:t_7].mean()))
+            has_recent = t_hi > t_7
+            has_prior = t_7 > t_28
+            if has_recent:
+                recent_mean = float(t_idx.spreads[t_7:t_hi].mean())
+                recent_vals.append(recent_mean)
+                if has_prior:
+                    prior_mean = float(t_idx.spreads[t_28:t_7].mean())
+                    tier_diffs.append(recent_mean - prior_mean)
 
         if recent_vals:
             mkt_5d = float(sum(recent_vals) / len(recent_vals))
@@ -606,10 +643,7 @@ class FeatureEngine:
                 half_life_days=5.0,
             )
 
-        if recent_vals and prior_vals:
-            trend_20d = float((sum(recent_vals) / len(recent_vals)) - (sum(prior_vals) / len(prior_vals)))
-        else:
-            trend_20d = 0.0
+        trend_20d = float(sum(tier_diffs) / len(tier_diffs)) if tier_diffs else 0.0
 
         res = (spread_iqr_20d, aaa_spread_10d, trend_20d, mkt_5d)
         self._regime_cache[eval_ord] = res
@@ -709,64 +743,52 @@ class FeatureEngine:
                         l5_pair = _slice_causal_arrays(
                             all_idx, eval_ord, PEER_LOOKBACK_DAYS, exclude_isin_id=target_isin_id
                         )
-                        if l5_pair[1].size >= 1:
-                            chosen_ords, chosen_spr = l5_pair
-                            fallback_level = 5
-                        elif l2_pair[1].size >= 1:
-                            chosen_ords, chosen_spr = l2_pair
-                            fallback_level = 2
-                        elif l3_pair[1].size >= 1:
-                            chosen_ords, chosen_spr = l3_pair
-                            fallback_level = 3
-                        elif l4_pair[1].size >= 1:
-                            chosen_ords, chosen_spr = l4_pair
-                            fallback_level = 4
-                        else:
-                            chosen_ords, chosen_spr = l5_pair
-                            fallback_level = 6
+                        chosen_ords, chosen_spr = l5_pair
+                        fallback_level = 5 if l5_pair[1].size >= 1 else 6
 
         peer_mean, peer_med, peer_std, peer_iqr, peer_count, peer_age = _stats_from_arrays(
             chosen_ords, chosen_spr, eval_ord, PEER_HALF_LIFE_DAYS
         )
         sparsity = compute_peer_sparsity(fallback_level=fallback_level, peer_count=peer_count)
 
-        # Dedicated rating reference (reuse L4/L5 slices if already materialized)
-        if l4_pair is None:
-            l4_pair = _slice_causal_arrays(
-                r_idx, eval_ord, PEER_LOOKBACK_DAYS, exclude_isin_id=target_isin_id
-            )
-        if l4_pair[1].size > 0:
-            rating_peer = (
-                peer_mean
-                if fallback_level == 4
-                else _mean_from_arrays(l4_pair[0], l4_pair[1], eval_ord, PEER_HALF_LIFE_DAYS)
-            )
+        # Dedicated ex-issuer rating & rating-sector references (prevents same-issuer
+        # contamination when simulating unseen cold-start issuers during augmentation)
+        target_issuer_id = self._issuer_to_id.get(bond.issuer, -1)
+        r_ex_mean, r_ex_cnt = _time_decayed_mean_only(
+            r_idx,
+            eval_ord=eval_ord,
+            lookback_days=PEER_LOOKBACK_DAYS,
+            half_life_days=PEER_HALF_LIFE_DAYS,
+            exclude_isin_id=target_isin_id,
+            exclude_issuer_id=target_issuer_id,
+        )
+        if r_ex_cnt > 0 and math.isfinite(r_ex_mean):
+            rating_peer = r_ex_mean
         else:
-            if l5_pair is None:
-                l5_pair = _slice_causal_arrays(
-                    all_idx, eval_ord, PEER_LOOKBACK_DAYS, exclude_isin_id=target_isin_id
-                )
-            rating_peer = (
-                peer_mean
-                if fallback_level == 5
-                else _mean_from_arrays(l5_pair[0], l5_pair[1], eval_ord, PEER_HALF_LIFE_DAYS)
+            m_ex_mean, m_ex_cnt = _time_decayed_mean_only(
+                all_idx,
+                eval_ord=eval_ord,
+                lookback_days=PEER_LOOKBACK_DAYS,
+                half_life_days=PEER_HALF_LIFE_DAYS,
+                exclude_isin_id=target_isin_id,
+                exclude_issuer_id=target_issuer_id,
             )
+            rating_peer = m_ex_mean if m_ex_cnt > 0 else math.nan
 
-        # Dedicated rating-sector reference
         rs_mean, rs_cnt = _time_decayed_mean_only(
             rs_idx,
             eval_ord=eval_ord,
             lookback_days=PEER_LOOKBACK_DAYS,
             half_life_days=PEER_HALF_LIFE_DAYS,
             exclude_isin_id=target_isin_id,
+            exclude_issuer_id=target_issuer_id,
         )
         rs_peer = rs_mean if rs_cnt > 0 else rating_peer
 
-        # Ex-issuer peer spread (strictly excluding target issuer for clean cold-start training)
+        # Strictly ex-issuer peer spread (never falls back to same-issuer trades)
         if l1_spr.size == 0 and fallback_level >= 2:
             ex_issuer_peer = peer_mean if math.isfinite(peer_mean) else rating_peer
         else:
-            target_issuer_id = self._issuer_to_id.get(bond.issuer, -1)
             ex_issuer_peer = math.nan
             for idx_obj, min_req in ((rst_idx, 3), (rt_idx, 3), (r_idx, 3), (all_idx, 1)):
                 cand_mean, cand_cnt = _time_decayed_mean_only(
@@ -780,8 +802,6 @@ class FeatureEngine:
                 if cand_cnt >= min_req and math.isfinite(cand_mean):
                     ex_issuer_peer = cand_mean
                     break
-            if math.isnan(ex_issuer_peer):
-                ex_issuer_peer = rating_peer
 
         return (
             peer_mean,
@@ -805,10 +825,25 @@ class FeatureEngine:
         curve_for_date: Mapping[float, float] | None = None,
     ) -> dict[str, float]:
         """Compute strictly causal feature dictionary for a single (eval_date, bond) request."""
+        if eval_date < bond.issue_date:
+            raise ValueError(
+                f"eval_date ({eval_date}) must be >= issue_date ({bond.issue_date}) for {bond.isin}"
+            )
         if eval_date >= bond.maturity_date:
             raise ValueError(
                 f"eval_date ({eval_date}) must be < maturity_date ({bond.maturity_date}) for {bond.isin}"
             )
+        if bond.rating not in RATING_TO_ORDINAL:
+            raise ValueError(f"Unsupported rating {bond.rating!r}; expected one of {VALID_RATINGS}")
+        if bond.sector not in SECTOR_TO_CODE:
+            raise ValueError(f"Unsupported sector {bond.sector!r}; expected one of {VALID_SECTORS}")
+        if bond.day_count not in DAY_COUNT_TO_CODE:
+            raise ValueError(f"Unsupported day_count {bond.day_count!r}; expected one of {VALID_DAY_COUNTS}")
+        if bond.seniority not in VALID_SENIORITIES:
+            raise ValueError(f"Unsupported seniority {bond.seniority!r}; expected one of {VALID_SENIORITIES}")
+        issue_size_f = float(bond.issue_size_cr)
+        if not math.isfinite(issue_size_f) or issue_size_f <= 0.0:
+            raise ValueError(f"issue_size_cr must be finite and positive, got {bond.issue_size_cr!r}")
 
         eval_ord = eval_date.toordinal()
         curve_pos = self._curve_pos_for_ord(eval_ord)
@@ -1090,13 +1125,20 @@ class FeatureEngine:
 
                 peer_spr[was_l1] = ex_iss[was_l1]
                 peer_med[was_l1] = ex_iss[was_l1]
-                fb_lvl[was_l1] = np.where(has_ex[was_l1], 2.0, 6.0)
-                p_cnt[was_l1] = np.where(has_ex[was_l1], 5.0, 0.0)
+                fb_lvl[was_l1] = np.where(has_ex[was_l1], 3.0, 6.0)
+                p_cnt[was_l1] = np.where(has_ex[was_l1], 3.0, 0.0)
 
                 out["peer_spread_bps"] = peer_spr
                 out["peer_spread_median_bps"] = peer_med
                 out["peer_fallback_level"] = fb_lvl
                 out["peer_count"] = p_cnt
+
+                # Clear stale same-issuer L1 dispersion & age columns so masked rows stay coherent
+                for stale_l1_col in ("peer_spread_std_bps", "peer_spread_iqr_bps", "peer_avg_age_days"):
+                    if stale_l1_col in out.columns:
+                        vals_col = out[stale_l1_col].to_numpy(dtype=np.float64).copy()
+                        vals_col[was_l1] = np.nan
+                        out[stale_l1_col] = vals_col
 
                 # Vectorized compute_peer_sparsity
                 lvl_term = np.maximum(0.0, fb_lvl - 1.0) / 4.0
