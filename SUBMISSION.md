@@ -3,7 +3,7 @@
 - **Candidate Name:** Vedansh Sahay
 - **Institution & Roll Identifier:** VIT Chennai | 23BRS1088
 - **GitHub Repository Link:** https://github.com/XumoVoidHD/illiquid-bond-valuation
-- **Target Commit Hash:** Resolve `git rev-parse submission-v1^{commit}`; the release attachment contains the literal SHA.
+- **Target Commit Hash:** `315a6a1252d337708061e47e0bfd2771ec031287`
 
 ## 1. Problem Definition
 
