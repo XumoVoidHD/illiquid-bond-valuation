@@ -94,9 +94,3 @@ The container removes its filesystem on exit. To keep the generated JSON on your
 mkdir -p artifacts
 docker run --rm --network none -v "$PWD/artifacts:/results" illiquid-bond-valuation python -m src.main --output /results/benchmark_report.json
 ```
-
-## Submission Snapshot
-
-Candidate: **Vedansh Sahay**, **VIT Chennai**, registration **23BRS1088**; selected **Problem 2 — Illiquid Asset Valuation & Uncertainty Calibration**.
-
-The `submission-v1` release identifies the frozen source commit. Resolve it with `git rev-parse submission-v1^{commit}`. The release includes a copy of `SUBMISSION.md` with that exact SHA filled in and a ready-to-send handoff message. The tracked document uses the release reference because a Git commit cannot embed its own hash. Submit the literal SHA from the release; later commits do not change that snapshot.
